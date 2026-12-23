@@ -21,8 +21,9 @@ const label = (f: Fault) => (typeof f === 'string' ? { hang: 'stops answering', 
 export type AddressOf = (svc: Service, pattern: string) => string;
 
 export const throughUnderstub = (origin: string): AddressOf => (svc, pattern) => origin + svc.config.prefix + pattern;
+const addressOf = (u: URL) => u.origin + u.pathname.replace(/\/+$/, '');
 export const direct: AddressOf = (svc, pattern) =>
-  svc.config.target ? svc.config.target.origin + svc.config.target.pathname.replace(/\/+$/, '') + pattern : `http://unknown${pattern}`;
+  svc.config.target ? addressOf(svc.config.target) + pattern : `http://unknown${pattern}`;
 
 export interface Scenario {
   name: string;
@@ -139,7 +140,7 @@ export function findUncovered(endpoints: FailstageEndpoint[], services: Service[
   let covered = 0;
   for (const e of endpoints) {
     const match = services.flatMap((svc) => {
-      const bases = [understub + svc.config.prefix, ...(svc.config.target ? [direct(svc, '')] : [])];
+      const bases = [understub + svc.config.prefix, ...[svc.config.target, ...svc.config.targets.values()].flatMap((t) => (t ? [addressOf(t)] : []))];
       const full = e.origin + e.path;
       const base = bases.find((b) => full === b || full.startsWith(`${b}/`));
       return base === undefined ? [] : [{ svc, path: full.slice(base.length) || '/', length: base.length }];

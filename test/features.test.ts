@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -256,4 +258,68 @@ test('tells Failstage which fields are optional, when asked to', async () => {
   assert.match(live.headers.get('access-control-expose-headers')!, /x-understub-optional/);
   state.failure = 503;
   assert.equal((await call('/shop/orders/2')).headers.get('x-understub-optional'), 'note');
+});
+
+test('works on a local address that shares login cookies with staging', async () => {
+  const origin = 'https://local.x.com';
+  const { base } = await setup({}, { cors: [origin] });
+  const { port } = new URL(base);
+  // fetch does not allow setting Host.
+  const ask = (host: string, path: string, method = 'GET', body = '', from = origin) =>
+    new Promise<http.IncomingMessage>((resolve, reject) => {
+      http.request({ host: '127.0.0.1', port, path, method, headers: { host, origin: from, 'content-type': 'application/json' } }, (r) => resolve(r.resume()))
+        .on('error', reject).end(body);
+    });
+  const cookie = async (host: string) => (await ask(host, '/shop/session')).headers['set-cookie']?.[0];
+  assert.equal(await cookie(`local.x.com:${port}`), 'sid=cookie-secret; Domain=x.com; Path=/');
+  assert.equal(await cookie('notx.com'), 'sid=cookie-secret; Path=/');
+
+  const mode = JSON.stringify({ service: 'shop', mode: 'mock' });
+  assert.equal((await ask('local.x.com', '/__understub/mode', 'POST', mode)).statusCode, 200);
+  assert.equal((await ask('evil.com', '/__understub/mode', 'POST', mode, 'https://evil.com')).statusCode, 403);
+  assert.equal((await ask('local.x.com', '/__understub/mode', 'POST', mode, 'https://evil.com')).statusCode, 403);
+});
+
+test('a stop lets running requests finish, and does not wait for idle connections', async () => {
+  const { app, call, state } = await setup({ timeout: '2s' });
+  await call('/shop/orders/1');
+  state.delay = 400;
+  const running = call('/shop/orders/2');
+  await sleep(100);
+  const began = Date.now();
+  await app.close(5000);
+  assert.ok(Date.now() - began < 1500);
+  assert.deepEqual([(await running).status, (await running).source], [200, 'live']);
+});
+
+test('requests go to the service on the same domain as the page', async () => {
+  const seen: string[] = [];
+  let down = false;
+  const service = http.createServer((q, r) => {
+    seen.push(String(q.headers.host).replace(/:.*/, ''));
+    if (down) return void r.writeHead(503).end();
+    r.writeHead(200, { 'content-type': 'application/json', link: `<http://${q.headers.host}/api/next>; rel="next"`, 'set-cookie': `sid=1; Domain=${String(q.headers.host).replace(/^[^.]+\.|:.*/g, '')}` }).end('{"id":1}');
+  });
+  await new Promise<void>((ok) => service.listen(0, '127.0.0.1', ok));
+  cleanup.push(() => void service.close(() => {}), () => service.closeAllConnections());
+  // Names under localhost always lead to this machine.
+  const target = `http://orders.{tld}:${(service.address() as AddressInfo).port}/api`;
+  const { base } = await setup({ target, failures: 1 }, { tlds: ['dk.localhost', 'se.localhost', 'co.uk.localhost', 'uk.localhost'], cors: ['https://local.{tld}'] });
+  const ask = (headers: Record<string, string>) =>
+    new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port: new URL(base).port, path: '/shop/x', headers }, (r) => resolve(r.resume().headers)).on('error', reject);
+    });
+  const se = await ask({ host: 'local.se.localhost', origin: 'https://local.se.localhost' });
+  assert.equal(se['access-control-allow-origin'], 'https://local.se.localhost');
+  assert.equal(se['set-cookie']![0], 'sid=1; Domain=se.localhost');
+  await ask({ host: 'localhost', origin: 'https://local.co.uk.localhost' });
+  await ask({ host: 'understub', 'x-forwarded-host': 'www.uk.localhost' });
+  await ask({ host: 'localhost', referer: 'https://local.se.localhost/cart' });
+  await ask({ host: 'local.evil.com', origin: 'https://evil.com' });
+  assert.deepEqual(seen, ['orders.se.localhost', 'orders.co.uk.localhost', 'orders.uk.localhost', 'orders.se.localhost', 'orders.dk.localhost']);
+
+  down = true;
+  const dk = await ask({ host: 'local.dk.localhost' });
+  assert.deepEqual([dk['x-understub-source'], dk.link], ['recording', '</shop/next>; rel="next"'], 'countries share recordings');
+  assert.throws(() => parseConfig({ services: { a: { target: 'https://a.{tld}' } } }, '/'), /list the possible values/);
 });

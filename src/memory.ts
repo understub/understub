@@ -8,7 +8,7 @@ const PAGE = /^(page|page_?number|offset|skip|cursor|after)$/i;
 const LIMIT = /^(limit|per_?page|page_?size|size|take|first)$/i;
 const MAX_ENTRIES = 1000;
 
-interface Entry {
+export interface Entry {
   /** Null once deleted. */
   value: JsonObject | null;
   created: boolean;
@@ -54,7 +54,7 @@ function anotherId(id: string | number, n: number): string | number {
   return next === id ? `${id}-${n}` : next;
 }
 
-/** Changes made while a service is mocked, so that later reads show them. Kept in memory only. */
+/** Changes made while a service is mocked, so that later reads show them. Never written to a file. */
 export class Memory {
   private entries = new Map<string, Entry>();
 
@@ -62,12 +62,31 @@ export class Memory {
     return this.entries.size;
   }
 
+  /** Set when a database is shared with other instances. */
+  onSet?: (key: string) => void;
+  onClear?: () => void;
+
   clear(): void {
+    if (this.entries.size) this.onClear?.();
     this.entries.clear();
+  }
+
+  /** The same, after another instance did. */
+  forget(): void {
+    this.entries.clear();
+  }
+
+  entry(key: string): Entry | undefined {
+    return this.entries.get(key);
   }
 
   private set(scope: string, path: string, entry: Entry): void {
     const key = `${scope} ${path}`;
+    this.receive(key, entry);
+    this.onSet?.(key);
+  }
+
+  receive(key: string, entry: Entry): void {
     this.entries.delete(key);
     this.entries.set(key, entry);
     if (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value!);

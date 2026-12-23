@@ -1,0 +1,101 @@
+# Understub with two instances that share a Postgres database.
+#
+# 1. Build the image, push it to your registry, and set "image" below.
+# 2. Give Understub a Postgres database of its own, owned by its user. It creates its table itself.
+# 3. Create the secret:
+#      kubectl create secret generic understub \
+#        --from-literal=token="$(openssl rand -hex 16)" \
+#        --from-literal=database='postgres://understub:PASSWORD@HOST:5432/understub'
+# 4. List your services below, then: kubectl apply -f kubernetes.yaml
+# 5. Point your site at it, for example ORDERS_URL=http://understub/orders
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: understub
+data:
+  understub.yaml: |
+    token: ${UNDERSTUB_TOKEN}
+    # Addresses of pages that call Understub from the browser, if any:
+    # cors: [https://syst.example.com]
+    # If services have an address for each country, list the endings and use {tld} in the targets:
+    # tlds: [dk, se, no]
+    services:
+      orders:
+        target: http://orders.default.svc.cluster.local
+        timeout: 3s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: understub
+  labels: { app: understub }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: understub }
+  template:
+    metadata:
+      labels: { app: understub }
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: understub
+          image: registry.example.com/understub:0.2.0
+          ports:
+            - { name: http, containerPort: 4010 }
+          env:
+            - name: UNDERSTUB_TOKEN
+              valueFrom: { secretKeyRef: { name: understub, key: token } }
+            - name: UNDERSTUB_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: understub, key: database } }
+          readinessProbe:
+            httpGet: { path: /__understub/health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /__understub/health, port: http }
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          lifecycle:
+            # Gives Kubernetes time to send new requests elsewhere first.
+            preStop: { exec: { command: [sleep, "5"] } }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            # A working copy only. What has to last is in the database.
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap: { name: understub }
+        - name: tmp
+          emptyDir: {}
+---
+# Only reachable inside the cluster, because responses are not behind a login.
+apiVersion: v1
+kind: Service
+metadata:
+  name: understub
+spec:
+  selector: { app: understub }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: understub
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: understub }

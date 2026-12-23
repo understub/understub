@@ -16,7 +16,7 @@ RUN install -d -o node /data
 USER node
 VOLUME /data
 EXPOSE 4010
-HEALTHCHECK --interval=30s --timeout=3s CMD ["node", "-e", "fetch('http://127.0.0.1:4010/__understub/status').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+HEALTHCHECK --interval=30s --timeout=3s CMD ["node", "-e", "fetch('http://127.0.0.1:4010/__understub/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 ENTRYPOINT ["node", "dist/cli.js"]
 # Mount your config here.
 CMD ["start", "--config", "/config/understub.yaml", "--host", "0.0.0.0", "--port", "4010"]

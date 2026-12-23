@@ -19,7 +19,7 @@ const listen = (s: http.Server) =>
   new Promise<string>((ok) => s.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
 
 export async function setup(service: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
-  const state = { failure: 'none' as Failure, hits: 0, last: undefined as http.IncomingMessage | undefined, order: {} as Record<string, unknown> };
+  const state = { failure: 'none' as Failure, delay: 0, hits: 0, last: undefined as http.IncomingMessage | undefined, order: {} as Record<string, unknown> };
   const upstream = http.createServer(async (req, res) => {
     state.hits++;
     state.last = req;
@@ -27,6 +27,7 @@ export async function setup(service: Record<string, unknown> = {}, extra: Record
     for await (const c of req) sent += c;
     const json = (status: number, body: unknown, headers = {}) =>
       res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
+    if (state.delay) await new Promise((ok) => setTimeout(ok, state.delay));
     if (state.failure === 'hang') return;
     if (state.failure === 'reset') return void req.socket.destroy();
     if (state.failure === 'truncate') {
@@ -65,6 +66,7 @@ export async function setup(service: Record<string, unknown> = {}, extra: Record
       dataDir, ...extra,
       services: { shop: { target: `${target}/api`, timeout: '200ms', retryEvery: '100ms', ...service } },
     }, dataDir), () => {});
+    await app.ready();
     const base = await listen(app.server);
     cleanup.push(() => app.close());
     const call = async (path: string, init: RequestInit = {}) => {
