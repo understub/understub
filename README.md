@@ -1,6 +1,8 @@
-<img src="site/logo.svg" width="72" alt="">
+<img src="site/public/logo.svg" width="72" alt="">
 
 # Understub
+
+[understub.com](https://understub.com) · [![CI](https://github.com/understub/understub/actions/workflows/ci.yml/badge.svg)](https://github.com/understub/understub/actions/workflows/ci.yml)
 
 A stand-in for flaky or unfinished APIs. Understub sits between your app and its downstream services. While they are healthy it passes traffic through and learns from it. When one goes down it answers with a recording or realistic synthetic data, and returns to live data once the service recovers.
 
@@ -48,7 +50,7 @@ Only connection errors, timeouts, 502, 503 and 504 count as an outage. Other err
 
 ## Develop
 
-`npm test`, `npm run typecheck`. Data lives in `.understub/` as readable JSON.
+`npm test`, `npm run typecheck`. The landing page is its own project in `site/` and deploys from `main`. Data lives in `.understub/` as readable JSON.
 
 ## License
 
