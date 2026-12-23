@@ -18,11 +18,13 @@ export const hostName = (host = '') => host.replace(/:\d+$/, '').toLowerCase();
 const isLoopback = (host: string) => /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(host);
 
 /** The status page and what it can do, under /__understub. */
-export function createAdmin({ config, services, status, setMode, log }: {
+export function createAdmin({ config, services, status, setMode, forget, isClosing, log }: {
   config: Config;
   services: Service[];
   status: () => object;
-  setMode: (svc: Service, mode: Mode) => void;
+  setMode: (svc: Service, mode: Mode) => Promise<void>;
+  forget: (svc: Service) => Promise<void>;
+  isClosing: () => boolean;
   log: (line: string) => void;
 }) {
   /**
@@ -72,6 +74,10 @@ export function createAdmin({ config, services, status, setMode, log }: {
       res.end(WIDGET);
       return;
     }
+    if (route === 'GET /__understub/health') {
+      // The database is left out on purpose: without it, live traffic still works.
+      return sendJson(req, res, isClosing() ? 503 : 200, { ok: !isClosing() });
+    }
     if (route === 'GET /__understub/status') {
       return sendJson(req, res, 200, { ...status(), canControl: mayControl(req, true), needsToken: Boolean(config.token) });
     }
@@ -96,11 +102,11 @@ export function createAdmin({ config, services, status, setMode, log }: {
     const body = await readSmall(req);
     const svc = isObject(body) ? services.find((s) => s.config.name === body.service) : undefined;
     if (!svc || !isObject(body)) return sendJson(req, res, 400, { error: 'understub: unknown service' });
-    if (route.endsWith('/forget')) svc.memory.clear();
+    if (route.endsWith('/forget')) await forget(svc);
     else {
       if (!['auto', 'live', 'mock'].includes(body.mode)) return sendJson(req, res, 400, { error: 'understub: mode must be auto, live or mock' });
       if (body.mode !== 'mock' && !svc.config.target) return sendJson(req, res, 400, { error: 'understub: this service has no target, so it can only be mocked' });
-      setMode(svc, body.mode);
+      await setMode(svc, body.mode);
     }
     sendJson(req, res, 200, status());
   };

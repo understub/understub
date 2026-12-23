@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { compareToShape, optionalFields, type Difference } from './drift.ts';
 import { writeAtomic } from './journal.ts';
 import { inferTemplate, matchTemplate } from './paths.ts';
-import { emptyShape, findLinks, observe, toSchema, type Schema, type Shape } from './shape.ts';
+import { emptyShape, findLinks, mergeShapes, observe, toSchema, type Schema, type Shape } from './shape.ts';
 import { sha256, type Json } from './util.ts';
 
 export interface Recording {
@@ -36,6 +36,26 @@ export interface LearnedMatch {
 
 const MAX_ENDPOINTS = 2000;
 
+const newEndpoint = (method: string, template: string): Endpoint => ({ method, template, statuses: {}, shape: emptyShape(), links: {} });
+
+function note(e: Endpoint, status: number, params: Record<string, string>, body: Json | undefined): void {
+  e.statuses[status] = (e.statuses[status] ?? 0) + 1;
+  if (body === undefined) return;
+  observe(e.shape, body);
+  for (const [name, value] of Object.entries(params)) {
+    const found = findLinks(body, value);
+    e.links[name] = e.links[name]?.filter((p) => found.includes(p)) ?? found;
+  }
+}
+
+function mergeEndpoints(a: Endpoint, b: Endpoint): Endpoint {
+  const statuses = { ...a.statuses };
+  for (const [s, n] of Object.entries(b.statuses)) statuses[s] = (statuses[s] ?? 0) + n;
+  const links = { ...a.links };
+  for (const [name, paths] of Object.entries(b.links)) links[name] = links[name]?.filter((p) => paths.includes(p)) ?? paths;
+  return { method: a.method, template: a.template, statuses, shape: mergeShapes(a.shape, b.shape), links };
+}
+
 /** Recordings and learned shapes for one service, kept as readable JSON files. */
 export class Store {
   private dir: string;
@@ -46,6 +66,11 @@ export class Store {
   private hints: string[];
   private max: number;
   private timer?: NodeJS.Timeout;
+  /** Set when a database is shared with other instances. */
+  onRecording?: (key: string) => void;
+  onEndpoint?: (id: string) => void;
+  /** What was learned here since it was last shared. */
+  private deltas = new Map<string, Endpoint>();
 
   constructor(dataDir: string, service: string, hints: string[], maxRecordings: number) {
     this.dir = join(dataDir, service, 'recordings');
@@ -97,6 +122,17 @@ export class Store {
   save(key: string, rec: Recording): boolean {
     const content = sha256(JSON.stringify([rec.status, rec.headers, rec.body ?? null]));
     if (this.files.has(key) && this.lastContent.get(key) === content) return false;
+    this.keep(key, rec, content);
+    this.onRecording?.(key);
+    return true;
+  }
+
+  /** Takes over a recording that another instance made. */
+  receive(key: string, rec: Recording): void {
+    this.keep(key, rec, sha256(JSON.stringify([rec.status, rec.headers, rec.body ?? null])));
+  }
+
+  private keep(key: string, rec: Recording, content: string): void {
     const slug = rec.path.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'root';
     const file = `${rec.method}_${slug}_${key}.json`;
     writeAtomic(join(this.dir, file), rec);
@@ -109,7 +145,6 @@ export class Store {
       this.files.delete(oldKey);
       this.lastContent.delete(oldKey);
     }
-    return true;
   }
 
   /** Returns how the response differs from everything seen on this endpoint before. */
@@ -119,21 +154,43 @@ export class Store {
     let e = this.endpoints.get(id);
     if (!e) {
       if (this.endpoints.size >= MAX_ENDPOINTS) return [];
-      e = { method, template, statuses: {}, shape: emptyShape(), links: {} };
+      e = newEndpoint(method, template);
       this.endpoints.set(id, e);
     }
-    e.statuses[status] = (e.statuses[status] ?? 0) + 1;
     const differences = body === undefined ? [] : compareToShape(e.shape, body);
-    if (body !== undefined) {
-      observe(e.shape, body);
-      for (const [name, value] of Object.entries(params)) {
-        const found = findLinks(body, value);
-        const known = e.links[name];
-        e.links[name] = known ? known.filter((p) => found.includes(p)) : found;
-      }
+    note(e, status, params, body);
+    if (this.onEndpoint) {
+      const delta = this.deltas.get(id) ?? newEndpoint(method, template);
+      note(delta, status, params, body);
+      this.deltas.set(id, delta);
+      this.onEndpoint(id);
     }
     this.changed();
     return differences;
+  }
+
+  endpoint(id: string): Endpoint | undefined {
+    return this.endpoints.get(id);
+  }
+
+  /** What all instances know together, plus what was learned here since. */
+  receiveEndpoint(e: Endpoint): void {
+    const id = `${e.method} ${e.template}`;
+    const delta = this.deltas.get(id);
+    this.endpoints.set(id, delta ? mergeEndpoints(e, delta) : e);
+    this.changed();
+  }
+
+  takeDelta(id: string): Endpoint | undefined {
+    const delta = this.deltas.get(id);
+    this.deltas.delete(id);
+    return delta;
+  }
+
+  /** Puts a delta back that could not be shared. */
+  restoreDelta(id: string, delta: Endpoint): void {
+    const since = this.deltas.get(id);
+    this.deltas.set(id, since ? mergeEndpoints(delta, since) : delta);
   }
 
   private changed(): void {
@@ -164,7 +221,13 @@ export class Store {
   adopt(e: Endpoint): boolean {
     const id = `${e.method} ${e.template}`;
     if ((this.endpoints.get(id)?.shape.n ?? -1) >= e.shape.n || this.endpoints.size >= MAX_ENDPOINTS) return false;
-    this.endpoints.set(id, e);
+    const known = this.endpoints.get(id);
+    if (this.onEndpoint) {
+      // Others may be adding to the same endpoint, so this has to be something that can be added too.
+      this.endpoints.set(id, known ? mergeEndpoints(known, e) : structuredClone(e));
+      this.restoreDelta(id, structuredClone(e));
+      this.onEndpoint(id);
+    } else this.endpoints.set(id, e);
     this.changed();
     return true;
   }

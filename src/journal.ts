@@ -14,6 +14,8 @@ export class Journal<T> {
   private file: string;
   private max: number;
   private timer?: NodeJS.Timeout;
+  /** Set when a database is shared with other instances. */
+  onChange?: (entry: T) => void;
 
   constructor(file: string, max = 200) {
     this.file = file;
@@ -26,12 +28,24 @@ export class Journal<T> {
 
   add(entry: T): void {
     this.entries.push(entry);
+    this.trim();
+    this.changed(entry);
+  }
+
+  /** Takes over an entry that another instance added, in its place by time. */
+  receive(entry: T, time: (e: T) => string): void {
+    this.entries.push(entry);
+    this.entries.sort((a, b) => time(a).localeCompare(time(b)));
+    this.trim();
+  }
+
+  private trim(): void {
     if (this.entries.length > this.max) this.entries.splice(0, this.entries.length - this.max);
-    this.changed();
   }
 
   /** Call after editing an entry in place. */
-  changed(): void {
+  changed(entry: T): void {
+    this.onChange?.(entry);
     this.timer ??= setTimeout(() => this.flush(), 1000).unref();
   }
 

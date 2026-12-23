@@ -53,7 +53,7 @@ Every proxied response has an `x-understub-source` header:
 | `synthetic` | Generated from the OpenAPI spec, or else from the learned shape |
 | `none` | Nothing is known about this endpoint (502) |
 
-Mocked responses also carry `x-understub-reason`. The status page at `/__understub` shows what is mocked and why, and lets you switch a service between Auto, Live and Mock until the next restart.
+Mocked responses also carry `x-understub-reason`. The status page at `/__understub` shows what is mocked and why, and lets you switch a service between Auto, Live and Mock. Without a database, that lasts until the next restart.
 
 Only connection errors, timeouts, 502, 503 and 504 count as an outage. Other errors, including 500, pass through so real bugs stay visible.
 
@@ -96,8 +96,22 @@ Everything is kept as JSON files in `dataDir`: `.understub` next to your config,
 | Recordings, learned shapes, API changes, outages | Remembered writes, mode switches |
 
 - **Use a persistent volume.** Without one, a new container starts with nothing learned.
-- **Run one instance per folder.** Several would overwrite each other's files. On Kubernetes that means one replica and the `Recreate` strategy.
+- **Run one instance per folder.** Several would overwrite each other's files. For more than one, use a database.
 - **Protect the volume.** Known secrets are redacted, but recordings hold real response data from staging and are not encrypted.
+
+### Several instances, with Postgres
+
+Set `database` in the config, or `UNDERSTUB_DATABASE_URL`, to `postgres://user:password@host:5432/understub`. Everything is then kept in Postgres and shared: recordings, what was learned, outages, mode switches and remembered writes. When one instance finds a service down, the others switch over too. No volume is needed.
+
+- **Setup:** give Understub a database of its own, owned by its user. It creates its table itself.
+- **If the database is down,** live traffic carries on, and each instance works from its own copy. New recordings are saved once the database is back, but are lost if the instance stops before that.
+- **Clean-up:** the newest `maxRecordings` for each service are kept.
+
+### On Kubernetes
+
+[`deploy/kubernetes.yaml`](deploy/kubernetes.yaml) runs two instances with health checks, and lists the steps. Point your site at `http://understub/orders` instead of the orders service.
+
+`/__understub/health` is for health checks. It does not depend on the database or on your services.
 
 ## With Failstage
 
@@ -109,11 +123,11 @@ Everything is kept as JSON files in `dataDir`: `.understub` next to your config,
 
 ## Settings
 
-`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `token`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
+`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `database` (or `UNDERSTUB_DATABASE_URL`), `token`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
 
 ## Good to know
 
-- **Mocked writes are never sent to the service.** Later reads show them while it is mocked, and they are forgotten once live data is back or Understub restarts. Set `writes: fake` to turn that off. A write that timed out may still have reached the real service.
+- **Mocked writes are never sent to the service.** Later reads show them while it is mocked, and they are forgotten once live data is back or, without a database, Understub restarts. Set `writes: fake` to turn that off. A write that timed out may still have reached the real service.
 - **Recordings are shared between users** of one Understub. If responses differ by tenant or user, list the deciding header under `vary`.
 - **Secrets:** request headers and bodies, and `set-cookie`, are never stored. Token-like fields are redacted by name and format. That is a best effort, so add your own under `redact`. Other response data is stored as is; do not point this at production.
 - **The proxy has no login.** The token protects switching and sharing, not the responses themselves. It listens on localhost by default; keep a shared one on an internal network.

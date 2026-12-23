@@ -278,3 +278,15 @@ test('works on a local address that shares login cookies with staging', async ()
   assert.equal((await ask('evil.com', '/__understub/mode', 'POST', mode, 'https://evil.com')).statusCode, 403);
   assert.equal((await ask('local.x.com', '/__understub/mode', 'POST', mode, 'https://evil.com')).statusCode, 403);
 });
+
+test('a stop lets running requests finish, and does not wait for idle connections', async () => {
+  const { app, call, state } = await setup({ timeout: '2s' });
+  await call('/shop/orders/1');
+  state.delay = 400;
+  const running = call('/shop/orders/2');
+  await sleep(100);
+  const began = Date.now();
+  await app.close(5000);
+  assert.ok(Date.now() - began < 1500);
+  assert.deepEqual([(await running).status, (await running).source], [200, 'live']);
+});

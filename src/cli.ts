@@ -6,8 +6,8 @@ import { parseArgs } from 'node:util';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 import { direct, fetchEndpoints, findUncovered, patternsNeeded, scenariosFrom, throughUnderstub, writeScenarios } from './failstage.ts';
 import { createUnderstub } from './proxy.ts';
-import { changeJournal, createServices, outageJournal } from './recorder.ts';
 import { createScrubber } from './scrub.ts';
+import { openStores } from './shared.ts';
 import { importHar, pull, type Tally } from './share.ts';
 
 const HELP = `understub: a stand-in for flaky or unfinished APIs
@@ -117,10 +117,23 @@ async function main(): Promise<void> {
     if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) throw new ConfigError(`invalid port "${values.port}"`);
   }
 
+  /** For commands that run once: these need the database, where a running Understub does without for a while. */
+  const open = async () => {
+    if (!config.database && (command === 'import' || command === 'pull')) lock(config);
+    const stores = openStores(config, () => {});
+    const { shared } = stores;
+    const done = async () => {
+      const problem = await shared?.close();
+      if (problem) throw new Error(`database: ${problem}`);
+    };
+    await shared?.sync();
+    if (shared && !shared.status.connected) await done();
+    return { ...stores, done };
+  };
+
   if (command === 'import' || command === 'pull') {
     if (!argument) throw new ConfigError(command === 'import' ? 'give the HAR file to import' : 'give the address of the other Understub');
-    lock(config);
-    const services = createServices(config);
+    const { services, done } = await open();
     const scrub = createScrubber(config.redact);
     if (command === 'import') report(importHar(readFileSync(argument, 'utf8'), config, services, scrub), 'Imported');
     else {
@@ -133,24 +146,29 @@ async function main(): Promise<void> {
       report(await pull(argument, token, services, scrub), 'Copied');
     }
     for (const s of services) s.store.flush();
-    return;
+    return done();
   }
 
   if (command === 'changes') {
-    const { entries } = changeJournal(config);
+    const { changes: { entries }, done } = await open();
     for (const c of entries) console.log(`${c.lastSeen.slice(0, 16).replace('T', ' ')}  ${c.service}  ${c.endpoint}\n  ${c.message}`);
     if (!entries.length) console.log('No changes seen.');
     if (values.fail && entries.some((c) => c.kind !== 'new')) process.exitCode = 1;
-    return;
+    return done();
   }
 
   if (command === 'failstage') {
-    const services = createServices(config);
+    if (argument !== 'scenarios' && argument !== 'coverage') throw new ConfigError('use "failstage scenarios" or "failstage coverage"');
+    const { services, outages, done } = await open();
     const origin = new URL(values.url ?? `http://localhost:${config.port}`).origin;
     if (argument === 'scenarios') {
       const address = values.direct ? direct : throughUnderstub(origin);
-      const scenarios = scenariosFrom(outageJournal(config).entries, services, address);
-      if (!scenarios.length) return void console.log('No outages recorded yet, so there is nothing to turn into a scenario.');
+      const scenarios = scenariosFrom(outages.entries, services, address);
+      if (!scenarios.length) {
+        console.log('No outages recorded yet, so there is nothing to turn into a scenario.');
+        return done();
+      }
+      await done();
       const { added, updated } = writeScenarios(values.out, scenarios);
       console.log(`${values.out}: added ${added} scenario(s), extended ${updated}.`);
       for (const s of scenarios) console.log(`  ${s.name} (${s.targets.length} endpoint(s))`);
@@ -158,7 +176,7 @@ async function main(): Promise<void> {
       if (patterns.length) console.log(`\nFailstage does not recognise some of your IDs. Add this to its script tag:\n  data-routes="${patterns.join(',')}"`);
       return;
     }
-    if (argument === 'coverage') {
+    {
       const { FAILSTAGE_URL: server, FAILSTAGE_TOKEN: token } = process.env;
       if (!server || !token) throw new ConfigError('set FAILSTAGE_URL and FAILSTAGE_TOKEN');
       const { covered, uncovered } = findUncovered(await fetchEndpoints(server, token), services, origin);
@@ -168,13 +186,13 @@ async function main(): Promise<void> {
         console.log(`    ${u.service ? `not recorded yet for "${u.service}"` : 'not one of the configured services'}`);
       }
       if (values.fail && uncovered.length) process.exitCode = 1;
-      return;
+      return done();
     }
-    throw new ConfigError('use "failstage scenarios" or "failstage coverage"');
   }
 
-  lock(config);
+  if (!config.database) lock(config);
   const app = createUnderstub(config);
+  await app.ready();
   app.server.on('error', (e) => {
     console.error(`understub: ${e.message}`);
     process.exit(1);
@@ -188,7 +206,7 @@ async function main(): Promise<void> {
       console.log('  no "token" in the config, so modes cannot be switched and recordings cannot be shared');
     }
   });
-  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void app.close().then(() => process.exit(0)));
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void app.close(8000).then(() => process.exit(0)));
 }
 
 main().catch((e: unknown) => {

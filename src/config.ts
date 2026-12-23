@@ -29,6 +29,8 @@ export interface Config {
   host: string;
   port: number;
   dataDir: string;
+  /** A Postgres address, to share everything between several instances instead of keeping it in files. */
+  database?: string;
   /** Extra origins allowed to call the proxy from a browser; localhost always is. */
   cors: string[];
   /** Needed to change modes or download recordings when not on localhost. */
@@ -73,7 +75,7 @@ const onlyKeys = (obj: object, allowed: string[], where: string) => {
 
 export function parseConfig(raw: unknown, baseDir: string): Config {
   if (!isObject(raw)) return fail('config must be a YAML mapping with a "services" section');
-  onlyKeys(raw, ['host', 'port', 'dataDir', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
+  onlyKeys(raw, ['host', 'port', 'dataDir', 'database', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
   if (!isObject(raw.services) || !Object.keys(raw.services).length) return fail('config: define at least one service');
 
   const services = Object.entries(raw.services).map(([name, s]): ServiceConfig => {
@@ -109,6 +111,11 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
   if (raw.token !== undefined && (typeof raw.token !== 'string' || raw.token.length < 16)) {
     fail('token: use a text of at least 16 characters, for example from "openssl rand -hex 16"');
   }
+  const database = raw.database ?? (process.env.UNDERSTUB_DATABASE_URL || undefined);
+  // The address holds a password, so it is not repeated in the message.
+  if (database !== undefined && !(typeof database === 'string' && /^postgres(ql)?:\/\//.test(database) && URL.canParse(database))) {
+    fail('database: expected an address such as postgres://user:password@host:5432/name (special characters in the password must be URL-encoded)');
+  }
   const seen = new Map<string, string>();
   for (const s of services) {
     if (seen.has(s.prefix)) fail(`services ${seen.get(s.prefix)} and ${s.name} share the prefix "${s.prefix}"`);
@@ -118,6 +125,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     host: raw.host ?? '127.0.0.1',
     port: integer(raw.port, 'port', 4010, 0),
     dataDir: resolve(baseDir, process.env.UNDERSTUB_DATA_DIR || (raw.dataDir ?? '.understub')),
+    database,
     token: raw.token,
     optionalHints: raw.optionalHints === true,
     cors: strings(raw.cors, 'cors'),
