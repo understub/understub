@@ -12,6 +12,9 @@ type SendJson = (req: IncomingMessage, res: ServerResponse, status: number, body
 /** Any port on this machine. */
 export const isLocalOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 
+/** The name in a Host header, without the port. */
+export const hostName = (host = '') => host.replace(/:\d+$/, '').toLowerCase();
+
 const isLoopback = (host: string) => /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(host);
 
 /** The status page and what it can do, under /__understub. */
@@ -34,7 +37,10 @@ export function createAdmin({ config, services, status, setMode, log }: {
     const host = req.headers.host ?? '';
     // Checking Host and Origin stops other websites from reaching a local Understub through the browser.
     const { origin } = req.headers;
-    return isLoopback(config.host) && isLoopback(host.replace(/:\d+$/, '')) &&
+    const name = hostName(host);
+    // Such as local.example.com, which points to this machine and is listed because the app runs there.
+    const known = isLoopback(name) || config.cors.some((o) => URL.canParse(o) && new URL(o).hostname === name);
+    return isLoopback(config.host) && known &&
       (origin === undefined || (URL.canParse(origin) && new URL(origin).host === host) ||
         (otherApps && (isLocalOrigin(origin) || config.cors.includes(origin))));
   };

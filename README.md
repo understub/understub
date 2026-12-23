@@ -15,7 +15,32 @@ npx understub init     # creates understub.yaml
 npx understub start
 ```
 
-Then change your app's base URL from `https://orders.staging.example.com` to `http://localhost:4010/orders`. 
+Then change the address your app calls for data, from `https://orders.staging.example.com` to `http://localhost:4010/orders`. The address of the app itself stays the same.
+
+### If your app needs a login cookie
+
+Say you open `https://local.example.com` because it shares a login cookie with staging. The browser does not send that cookie to `localhost:4010`, so let your dev server pass the calls on instead:
+
+```js
+// vite.config.js
+server: {
+  proxy: {
+    '/orders': { target: 'http://localhost:4010' },        // the app now calls /orders/...
+    '/__understub': { target: 'http://localhost:4010' },   // for the in-app button
+  },
+},
+```
+
+```yaml
+# understub.yaml: every address you open the app on
+cors: [https://local.example.com, https://local.example.se]
+```
+
+Cookies, and tokens your app keeps in localStorage, then reach the real service as before. Any dev server with a proxy works the same way. Load the button from `/__understub/widget.js`.
+
+Without HTTPS you can skip the proxy and call `http://local.example.com:4010/orders`, since cookies are shared between ports.
+
+If each country has its own data on the same API address, add the header that tells them apart to `vary`, so that recordings are not mixed up.
 
 ## Where a response comes from
 
@@ -63,6 +88,16 @@ docker compose up -d
 ```
 
 `compose.yaml` expects your `understub.yaml` next to it, with `token: ${UNDERSTUB_TOKEN}`. Without a token, modes can only be switched on the same machine and nothing can be pulled.
+
+Everything is kept as JSON files in `dataDir`: `.understub` next to your config, or the `/data` volume in the container.
+
+| Kept on disk | Only in memory |
+|---|---|
+| Recordings, learned shapes, API changes, outages | Remembered writes, mode switches |
+
+- **Use a persistent volume.** Without one, a new container starts with nothing learned.
+- **Run one instance per folder.** Several would overwrite each other's files. On Kubernetes that means one replica and the `Recreate` strategy.
+- **Protect the volume.** Known secrets are redacted, but recordings hold real response data from staging and are not encrypted.
 
 ## With Failstage
 

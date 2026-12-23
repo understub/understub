@@ -1,7 +1,7 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { createAdmin, isLocalOrigin } from './admin.ts';
+import { createAdmin, hostName, isLocalOrigin } from './admin.ts';
 import type { Config, Mode } from './config.ts';
 import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
@@ -58,6 +58,16 @@ const decompress = (b: Buffer, encoding: string | undefined, max: number): Buffe
 const withoutHopByHop = (h: IncomingHttpHeaders): OutgoingHttpHeaders => {
   const drop = new Set([...HOP_BY_HOP, ...String(h.connection ?? '').toLowerCase().split(',').map((s) => s.trim())]);
   return Object.fromEntries(Object.entries(h).filter(([k]) => !drop.has(k)));
+};
+
+/**
+ * Browsers refuse a cookie for a domain that the page is not part of, so that attribute goes. On an address
+ * such as local.example.com it stays: without it, there would be a second cookie beside the shared one.
+ */
+const cookieFor = (host: string | undefined, cookie: string): string => {
+  const domain = /;\s*domain=\.?([^;]*)/i.exec(cookie)?.[1]?.trim().toLowerCase();
+  const name = hostName(host);
+  return domain && (name === domain || name.endsWith(`.${domain}`)) ? cookie : cookie.replace(/;\s*domain=[^;]*/i, '');
 };
 
 export function createUnderstub(config: Config, log: (line: string) => void = console.log): Understub {
@@ -244,7 +254,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         const status = r.statusCode ?? 502;
         const out = withoutHopByHop(r.headers);
         if (typeof out.location === 'string') out.location = rebase(svc.config, 'location', out.location);
-        if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => c.replace(/;\s*domain=[^;]*/i, ''));
+        if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => cookieFor(req.headers.host, c));
         out['x-understub-source'] = 'live';
         if (config.optionalHints) Object.assign(out, hints(svc, ex));
 
