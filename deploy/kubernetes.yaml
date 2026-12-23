@@ -1,13 +1,12 @@
 # Understub with two instances that share a Postgres database.
 #
-# 1. Build the image, push it to your registry, and set "image" below.
-# 2. Give Understub a Postgres database of its own, owned by its user. It creates its table itself.
-# 3. Create the secret:
+# 1. Give Understub a Postgres database of its own, owned by its user. It creates its table itself.
+# 2. Create the secret:
 #      kubectl create secret generic understub \
 #        --from-literal=token="$(openssl rand -hex 16)" \
 #        --from-literal=database='postgres://understub:PASSWORD@HOST:5432/understub'
-# 4. List your services below, then: kubectl apply -f kubernetes.yaml
-# 5. Point your site at it, for example ORDERS_URL=http://understub/orders
+# 3. List your services below, then: kubectl apply -f kubernetes.yaml
+# 4. Point your site at it, for example ORDERS_URL=http://understub/orders
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -46,7 +45,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: understub
-          image: registry.example.com/understub:0.2.0
+          image: ghcr.io/understub/understub:0.2.0
           ports:
             - { name: http, containerPort: 4010 }
           env:
