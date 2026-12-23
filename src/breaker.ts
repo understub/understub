@@ -42,6 +42,13 @@ export class Breaker {
     return this.open && !wasOpen;
   }
 
+  /** Another instance found the service down. `waitMs` is how long to leave it before trying here. */
+  trip(reason: string, waitMs = this.retryMs): void {
+    if (this.open) return;
+    this.lastError = reason;
+    this.openUntil = this.now() + waitMs;
+  }
+
   /** Try the service again right away. */
   reset(): void {
     this.success();

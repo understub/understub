@@ -126,3 +126,29 @@ export function findLinks(body: Json, value: string, path = '', depth = 0): stri
     typeof x === 'object' ? findLinks(x, value, at(k), depth + 1)
       : ID_FIELD.test(k) && String(x) === value ? [at(k)] : []);
 }
+
+const mergeLists = (a: string[], b: string[]): string[] => [...new Set([...a, ...b])].slice(0, MAX_EXAMPLES);
+
+/** What one observer would have learned from the samples of both. Neither is changed. */
+export function mergeShapes(a: Shape, b: Shape): Shape {
+  if (!a.n || !b.n) return structuredClone(a.n ? a : b);
+  const out: Shape = { n: a.n + b.n };
+  const both = <T>(x: T | undefined, y: T | undefined, merge: (x: T, y: T) => T): T | undefined =>
+    x !== undefined && y !== undefined ? merge(x, y) : structuredClone(x ?? y);
+  if (a.null || b.null) out.null = (a.null ?? 0) + (b.null ?? 0);
+  out.boolean = both(a.boolean, b.boolean, (x, y) => ({ n: x.n + y.n, yes: x.yes + y.yes }));
+  out.number = both(a.number, b.number, (x, y) => ({ n: x.n + y.n, min: Math.min(x.min, y.min), max: Math.max(x.max, y.max), decimals: Math.max(x.decimals, y.decimals) }));
+  out.string = both(a.string, b.string, (x, y) => ({ n: x.n + y.n, ...(x.format && x.format === y.format && { format: x.format }), examples: mergeLists(x.examples, y.examples) }));
+  out.array = both(a.array, b.array, (x, y) => ({ n: x.n + y.n, min: Math.min(x.min, y.min), max: Math.max(x.max, y.max), items: mergeShapes(x.items, y.items) }));
+  out.object = both(a.object, b.object, (x, y) => {
+    const props: Record<string, Shape> = {};
+    for (const k of new Set([...Object.keys(x.props), ...Object.keys(y.props)])) {
+      props[k] = mergeShapes(Object.hasOwn(x.props, k) ? x.props[k]! : emptyShape(), Object.hasOwn(y.props, k) ? y.props[k]! : emptyShape());
+    }
+    const map = x.map && y.map ? { keys: mergeLists(x.map.keys, y.map.keys), values: mergeShapes(x.map.values, y.map.values) } : structuredClone(x.map ?? y.map);
+    return { n: x.n + y.n, props, ...(map && { map }) };
+  });
+  // Absent kinds stay absent, so that a merged shape looks like an observed one.
+  for (const k of Object.keys(out) as (keyof Shape)[]) if (out[k] === undefined) delete out[k];
+  return out;
+}

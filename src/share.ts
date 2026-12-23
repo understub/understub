@@ -74,7 +74,7 @@ function belongsTo(url: URL, services: Service[], own: string[]): { svc: Service
       if (path) return { svc, path };
     }
   }
-  const candidates = services.filter((s) => s.config.target?.origin === url.origin).sort((a, b) => baseOf(b.config).length - baseOf(a.config).length);
+  const candidates = services.filter(({ config: c }) => [c.target, ...c.targets.values()].some((t) => t?.origin === url.origin)).sort((a, b) => baseOf(b.config).length - baseOf(a.config).length);
   for (const svc of candidates) {
     const path = under(baseOf(svc.config));
     if (path) return { svc, path };

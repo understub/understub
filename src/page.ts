@@ -30,7 +30,7 @@ form{display:none;gap:8px;flex-wrap:wrap;margin-top:16px;align-items:end}form.on
 <section id="services" aria-label="Services"></section>
 <h2>API changes</h2><ul id="changes"></ul>
 <h2>Recent outages</h2><ul id="outages"></ul>
-<p class="soft" style="margin:28px 0 0">Mode changes last until Understub restarts.</p>
+<p class="soft" id="stored" style="margin:28px 0 0">Mode changes last until Understub restarts.</p>
 <footer>
 <p><b>What is this?</b> Understub sits between your app and the services it calls. When one goes down or isn’t built yet, it answers with recorded or made-up data, and marks every such response.</p>
 <nav aria-label="About Understub"><a href="https://understub.com" target="_blank" rel="noopener noreferrer">understub.com</a><a href="https://github.com/understub/understub#readme" target="_blank" rel="noopener noreferrer">Documentation</a><a href="https://github.com/understub/understub/issues" target="_blank" rel="noopener noreferrer">Report a problem</a></nav>
@@ -61,7 +61,7 @@ const draw=d=>{
     const why=s.serving==='mock'?(s.mode==='mock'?'Mocked because it is set to Mock.':'Mocked because the service is down: '+(s.lastError||'unknown reason')+'.'):s.lastError?'Last problem: '+s.lastError+'.':'';
     const info=el('div',{},
       el('h3',{},s.name,el('span',{className:'tag '+s.serving,textContent:s.serving==='mock'?'Mocked':'Live'})),
-      el('p',{className:'soft',textContent:s.prefix+(s.target?' → '+s.target:' (no live service yet)')+' · '+facts.join(' · ')}));
+      el('p',{className:'soft',textContent:s.prefix+(s.target?' → '+s.target+(s.tlds.length>1?' (and '+s.tlds.slice(1).map(t=>'.'+t).join(', ')+')':''):' (no live service yet)')+' · '+facts.join(' · ')}));
     if(why)info.append(el('p',{textContent:why}));
     if(s.remembered)info.append(el('p',{},s.remembered+' mocked change'+(s.remembered>1?'s':'')+' remembered. ',el('button',{id:'forget-'+s.name,className:'link',textContent:'Forget them',disabled:!d.canControl,onclick:()=>act('forget',{service:s.name})})));
     const modes=el('div',{className:'modes'},...['auto','live','mock'].map(m=>{
@@ -70,6 +70,7 @@ const draw=d=>{
     modes.setAttribute('role','group');modes.setAttribute('aria-label','Mode for '+s.name);
     return el('article',{},info,modes)}));
   if(active)$(active)?.focus();
+  if(d.database)$('stored').textContent=d.database.connected?'Shared with all instances through the database.':'The database is not answering, so this instance works from its own memory. Changes are shared once it is back.';
   const none=t=>[el('li',{className:'soft',textContent:t})];
   $('changes').replaceChildren(...(d.changes.length?d.changes.map(c=>el('li',{},el('b',{textContent:c.message}),el('div',{className:'soft',textContent:c.service+' · '+c.endpoint+' · compared with '+(c.source==='spec'?'the spec':c.source)+' · last seen '+when(c.lastSeen)}))):none('None seen. Live responses match what came before.')));
   $('outages').replaceChildren(...(d.outages.length?d.outages.map(o=>{const s=d.services.find(x=>x.name===o.service);const on=!o.endedAt&&s?.serving==='mock'&&s.mode==='auto';

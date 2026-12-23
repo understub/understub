@@ -1,14 +1,15 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { createAdmin, isLocalOrigin } from './admin.ts';
+import { createAdmin, hostName, isLocalOrigin } from './admin.ts';
 import type { Config, Mode } from './config.ts';
 import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
 import {
-  changeJournal, createServices, describeRequest, isJson, outageJournal, parseJson, rebase, record,
+  describeRequest, isJson, parseJson, rebase, record,
   RECORDED_HEADERS, RECORDED_METHODS, type Exchange, type Outage, type Service,
 } from './recorder.ts';
+import { openStores } from './shared.ts';
 import { createScrubber, type Scrubber } from './scrub.ts';
 import { seedOf, type Json } from './util.ts';
 
@@ -39,7 +40,10 @@ type Outcome =
 export interface Understub {
   server: http.Server;
   status(): object;
-  close(): Promise<void>;
+  /** Loads what other instances already know. Resolves right away without a database. */
+  ready(): Promise<void>;
+  /** Stops taking requests, and gives running ones `graceMs` to finish. */
+  close(graceMs?: number): Promise<void>;
 }
 
 const decompress = (b: Buffer, encoding: string | undefined, max: number): Buffer | undefined => {
@@ -60,11 +64,20 @@ const withoutHopByHop = (h: IncomingHttpHeaders): OutgoingHttpHeaders => {
   return Object.fromEntries(Object.entries(h).filter(([k]) => !drop.has(k)));
 };
 
+/**
+ * Browsers refuse a cookie for a domain that the page is not part of, so that attribute goes. On an address
+ * such as local.example.com it stays: without it, there would be a second cookie beside the shared one.
+ */
+const cookieFor = (host: string | undefined, cookie: string): string => {
+  const domain = /;\s*domain=\.?([^;]*)/i.exec(cookie)?.[1]?.trim().toLowerCase();
+  const name = hostName(host);
+  return domain && (name === domain || name.endsWith(`.${domain}`)) ? cookie : cookie.replace(/;\s*domain=[^;]*/i, '');
+};
+
 export function createUnderstub(config: Config, log: (line: string) => void = console.log): Understub {
   const scrub: Scrubber = createScrubber(config.redact);
-  const services = createServices(config);
-  const outages = outageJournal(config);
-  const changes = changeJournal(config);
+  const { services, outages, changes, shared } = openStores(config, log);
+  let closing = false;
   /** Outages going on now, by service. */
   const current = new Map<string, Outage>();
   // Writes always use a fresh connection, so a stale keep-alive socket cannot fail one midway.
@@ -128,12 +141,13 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       const now = new Date().toISOString();
       for (const d of record(svc, scrub, ex, { status, headers: plain, body })) {
         const known = changes.entries.find((c) => c.service === svc.config.name && c.endpoint === endpoint && c.path === d.path && c.kind === d.kind && c.source === d.source);
-        if (known) known.lastSeen = now;
-        else {
+        if (known) {
+          known.lastSeen = now;
+          changes.changed(known);
+        } else {
           log(`! ${svc.config.name} changed: ${endpoint}: ${d.message}`);
           changes.add({ service: svc.config.name, endpoint, ...d, firstSeen: now, lastSeen: now });
         }
-        changes.changed();
       }
     } catch (e) {
       log(`! ${svc.config.name}: could not record ${ex.method} ${scrub.text(ex.path)}: ${(e as Error).message}`);
@@ -147,7 +161,8 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     if (!o) {
       // A service that comes and goes within a minute is one outage, not many.
       const last = outages.entries.findLast((x) => x.service === name);
-      if (last?.endedAt && Date.now() - Date.parse(last.endedAt) < 60_000) {
+      // With a database, one that is still open was noticed by another instance.
+      if (last && (last.endedAt ? Date.now() - Date.parse(last.endedAt) < 60_000 : shared)) {
         o = last;
         o.endedAt = null;
         current.set(name, o);
@@ -161,32 +176,69 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     const endpoint = `${ex.method} ${svc.store.templateOf(scrub.text(ex.path))}`;
     if (!o.endpoints.includes(endpoint) && o.endpoints.length < MAX_OUTAGE_ENDPOINTS) {
       o.endpoints.push(endpoint);
-      outages.changed();
+      outages.changed(o);
     }
   };
 
   const recovered = (svc: Service) => {
     const { name } = svc.config;
-    const o = current.get(name);
+    const o = current.get(name) ?? (shared && outages.entries.findLast((x) => x.service === name && !x.endedAt));
     if (o) {
-      o.endedAt = new Date().toISOString();
+      o.endedAt ??= new Date().toISOString();
       current.delete(name);
-      outages.changed();
+      outages.changed(o);
     }
     if (svc.memory.size) log(`* ${name}: forgot ${svc.memory.size} mocked change(s), since live data is back`);
     svc.memory.clear();
   };
 
-  const setMode = (svc: Service, mode: Mode) => {
+  const setMode = async (svc: Service, mode: Mode) => {
     svc.mode = mode;
     svc.breaker.reset();
     if (mode !== 'mock') recovered(svc);
     log(`* ${svc.config.name} set to ${mode}`);
+    shared?.state(svc, false);
+    shared?.mode(svc);
+    await shared?.catchUp();
+  };
+
+  if (shared) {
+    shared.hooks = {
+      down: (svc, reason, atStart) => {
+        // It may have recovered while nothing was running, so at the start the first request finds out.
+        if (!svc.breaker.open) log(`* ${svc.config.name} is down (${reason}), as another instance noticed`);
+        svc.breaker.trip(reason, atStart ? 0 : undefined);
+      },
+      up: (svc) => {
+        if (svc.breaker.open) log(`* ${svc.config.name} is back, as another instance noticed`);
+        svc.breaker.reset();
+        current.delete(svc.config.name);
+      },
+      mode: (svc, mode) => {
+        svc.mode = mode;
+        svc.breaker.reset();
+        log(`* ${svc.config.name} set to ${mode} on another instance`);
+      },
+    };
+  }
+
+  /** The service on the domain that the page is on. Only listed endings count, so a request cannot pick any other address. */
+  const targetFor = (svc: Service, req: IncomingMessage): URL => {
+    const { targets, target } = svc.config;
+    if (!targets.size) return target!;
+    const nameOf = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).hostname : '');
+    const { origin, referer, host, 'x-forwarded-host': forwarded } = req.headers;
+    for (const name of [nameOf(origin), hostName(String(forwarded ?? '').split(',')[0]), hostName(host), nameOf(referer)]) {
+      // The longest one first, so that co.uk wins over uk.
+      const tld = [...targets.keys()].sort((a, b) => b.length - a.length).find((t) => name.endsWith(`.${t}`));
+      if (tld) return targets.get(tld)!;
+    }
+    return target!;
   };
 
   const forward = (svc: Service, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
     new Promise<Outcome>((resolve) => {
-      const target = svc.config.target!;
+      const target = targetFor(svc, req);
       const secure = target.protocol === 'https:';
       const safe = ex.method === 'GET' || ex.method === 'HEAD';
       const headers = withoutHopByHop(req.headers);
@@ -244,7 +296,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         const status = r.statusCode ?? 502;
         const out = withoutHopByHop(r.headers);
         if (typeof out.location === 'string') out.location = rebase(svc.config, 'location', out.location);
-        if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => c.replace(/;\s*domain=[^;]*/i, ''));
+        if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => cookieFor(req.headers.host, c));
         out['x-understub-source'] = 'live';
         if (config.optionalHints) Object.assign(out, hints(svc, ex));
 
@@ -379,6 +431,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       name: svc.config.name,
       prefix: svc.config.prefix || '/',
       target: svc.config.target ? svc.config.target.origin : null,
+      tlds: [...svc.config.targets.keys()],
       mode: svc.mode,
       configuredMode: svc.config.mode,
       serving: svc.mode === 'mock' || (svc.mode === 'auto' && svc.breaker.open) ? 'mock' : 'live',
@@ -389,9 +442,15 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     })),
     outages: outages.entries.slice(-20).reverse(),
     changes: changes.entries.slice(-50).reverse(),
+    database: shared ? shared.status : null,
   });
 
-  const admin = createAdmin({ config, services, status, setMode, log });
+  const forget = async (svc: Service) => {
+    svc.memory.clear();
+    await shared?.catchUp();
+  };
+
+  const admin = createAdmin({ config, services, status, setMode, forget, isClosing: () => closing, log });
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? '/';
@@ -436,16 +495,25 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       const outcome = await forward(svc, ex, req, res);
       if (outcome.kind === 'aborted') return svc.breaker.release();
       if (outcome.kind === 'sent') {
-        if (svc.breaker.success()) log(`* ${name} is back; using live responses`);
+        if (svc.breaker.success()) {
+          log(`* ${name} is back; using live responses`);
+          shared?.state(svc, false);
+        }
         recovered(svc);
         return log(`${line} -> ${outcome.status} live`);
       }
       failed = outcome;
-      if (svc.breaker.failure(outcome.reason) && mode === 'auto') log(`* ${name} is down (${outcome.reason}); using mocked responses`);
+      if (svc.breaker.failure(outcome.reason)) {
+        if (mode === 'auto') log(`* ${name} is down (${outcome.reason}); using mocked responses`);
+        shared?.state(svc, true, outcome.reason);
+      }
     }
 
     if (mode !== 'mock') noteOutage(svc, ex, svc.breaker.lastError ?? failed.reason);
+    if (mode !== 'live') await shared?.catchUp();
     const m = mode === 'live' ? undefined : mock(svc, ex);
+    // Other instances must know about a mocked write before the client can ask one of them for it.
+    if (m && method !== 'GET' && method !== 'HEAD' && svc.config.writes === 'remember') await shared?.catchUp();
     if (m) {
       log(`${line} -> ${m.status} ${m.source} (${failed.reason})`);
       const headers = { 'cache-control': 'no-store', ...m.headers, 'x-understub-source': m.source, 'x-understub-reason': failed.reason };
@@ -461,6 +529,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   };
 
   const server = http.createServer((req, res) => {
+    if (closing) res.shouldKeepAlive = false;
     handle(req, res).catch((e: Error) => {
       if (res.destroyed) return;
       log(`! ${req.method} ${scrub.text(req.url ?? '')}: ${e.stack}`);
@@ -472,14 +541,22 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   return {
     server,
     status,
-    close: () =>
-      new Promise((resolve) => {
-        for (const s of services) s.store.flush();
-        outages.flush();
-        changes.flush();
-        for (const a of Object.values(agents)) a.destroy();
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }),
+    ready: async () => shared?.start(),
+    close: async (graceMs = 0) => {
+      closing = true;
+      const stopped = new Promise<void>((resolve) => { server.close(() => resolve()); });
+      // Connections that become idle later are closed too, instead of waiting for the client to let go.
+      server.closeIdleConnections();
+      const idle = setInterval(() => server.closeIdleConnections(), 50);
+      const force = setTimeout(() => server.closeAllConnections(), graceMs);
+      await stopped;
+      clearInterval(idle);
+      clearTimeout(force);
+      for (const s of services) s.store.flush();
+      outages.flush();
+      changes.flush();
+      await shared?.close();
+      for (const a of Object.values(agents)) a.destroy();
+    },
   };
 }

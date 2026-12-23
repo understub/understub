@@ -13,6 +13,8 @@ export interface ServiceConfig {
   /** Path prefix on the proxy, without a trailing slash. */
   prefix: string;
   target?: URL;
+  /** The same service on each of the configured `tlds`, if its target has {tld} in it. */
+  targets: Map<string, URL>;
   mode: Mode;
   timeoutMs: number;
   failuresToOpen: number;
@@ -29,6 +31,10 @@ export interface Config {
   host: string;
   port: number;
   dataDir: string;
+  /** A Postgres address, to share everything between several instances instead of keeping it in files. */
+  database?: string;
+  /** Domain endings the app runs on, such as dk and se. Fills in {tld} in targets and cors. */
+  tlds: string[];
   /** Extra origins allowed to call the proxy from a browser; localhost always is. */
   cors: string[];
   /** Needed to change modes or download recordings when not on localhost. */
@@ -73,8 +79,11 @@ const onlyKeys = (obj: object, allowed: string[], where: string) => {
 
 export function parseConfig(raw: unknown, baseDir: string): Config {
   if (!isObject(raw)) return fail('config must be a YAML mapping with a "services" section');
-  onlyKeys(raw, ['host', 'port', 'dataDir', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
+  onlyKeys(raw, ['host', 'port', 'dataDir', 'database', 'tlds', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
   if (!isObject(raw.services) || !Object.keys(raw.services).length) return fail('config: define at least one service');
+
+  const tlds = strings(raw.tlds, 'tlds').map((t) => t.toLowerCase().replace(/^\./, ''));
+  for (const t of tlds) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(t)) fail(`tlds: "${t}" is not a domain ending such as dk or co.uk`);
 
   const services = Object.entries(raw.services).map(([name, s]): ServiceConfig => {
     const at = `services.${name}`;
@@ -87,16 +96,25 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     const writes: Writes = s.writes ?? 'remember';
     if (!['remember', 'fake'].includes(writes)) fail(`${at}.writes: expected remember or fake, got "${writes}"`);
     let target: URL | undefined;
+    const targets = new Map<string, URL>();
     if (s.target) {
-      if (!URL.canParse(s.target)) fail(`${at}.target: "${s.target}" is not a valid URL`);
-      target = new URL(s.target);
-      if (!/^https?:$/.test(target.protocol)) fail(`${at}.target: must be http or https`);
+      const address = String(s.target);
+      const follows = address.includes('{tld}');
+      if (follows && !tlds.length) fail(`${at}.target: list the possible values of {tld} under "tlds"`);
+      for (const tld of follows ? tlds : ['']) {
+        const one = address.replaceAll('{tld}', tld);
+        if (!URL.canParse(one)) fail(`${at}.target: "${one}" is not a valid URL`);
+        const url = new URL(one);
+        if (!/^https?:$/.test(url.protocol)) fail(`${at}.target: must be http or https`);
+        target ??= url;
+        if (follows) targets.set(tld, url);
+      }
     } else if (mode !== 'mock') fail(`${at}: "target" is required unless mode is mock`);
 
     const prefix = String(s.prefix ?? `/${name}`).replace(/\/+$/, '');
     if (prefix && !prefix.startsWith('/')) fail(`${at}.prefix: must start with "/"`);
     return {
-      name, prefix, target, mode, writes,
+      name, prefix, target, targets, mode, writes,
       timeoutMs: duration(s.timeout, `${at}.timeout`, 3000),
       failuresToOpen: integer(s.failures, `${at}.failures`, 3),
       retryEveryMs: duration(s.retryEvery, `${at}.retryEvery`, 10_000),
@@ -109,6 +127,11 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
   if (raw.token !== undefined && (typeof raw.token !== 'string' || raw.token.length < 16)) {
     fail('token: use a text of at least 16 characters, for example from "openssl rand -hex 16"');
   }
+  const database = raw.database ?? (process.env.UNDERSTUB_DATABASE_URL || undefined);
+  // The address holds a password, so it is not repeated in the message.
+  if (database !== undefined && !(typeof database === 'string' && /^postgres(ql)?:\/\//.test(database) && URL.canParse(database))) {
+    fail('database: expected an address such as postgres://user:password@host:5432/name (special characters in the password must be URL-encoded)');
+  }
   const seen = new Map<string, string>();
   for (const s of services) {
     if (seen.has(s.prefix)) fail(`services ${seen.get(s.prefix)} and ${s.name} share the prefix "${s.prefix}"`);
@@ -118,9 +141,11 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     host: raw.host ?? '127.0.0.1',
     port: integer(raw.port, 'port', 4010, 0),
     dataDir: resolve(baseDir, process.env.UNDERSTUB_DATA_DIR || (raw.dataDir ?? '.understub')),
+    database,
     token: raw.token,
     optionalHints: raw.optionalHints === true,
-    cors: strings(raw.cors, 'cors'),
+    tlds,
+    cors: strings(raw.cors, 'cors').flatMap((o) => (o.includes('{tld}') ? tlds.map((t) => o.replaceAll('{tld}', t)) : [o])),
     redact: strings(raw.redact, 'redact'),
     maxBodyBytes: integer(raw.maxBodyBytes, 'maxBodyBytes', 10 * 1024 * 1024),
     maxRecordings: integer(raw.maxRecordings, 'maxRecordings', 5000),
