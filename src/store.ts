@@ -1,5 +1,7 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { compareToShape, optionalFields, type Difference } from './drift.ts';
+import { writeAtomic } from './journal.ts';
 import { inferTemplate, matchTemplate } from './paths.ts';
 import { emptyShape, findLinks, observe, toSchema, type Schema, type Shape } from './shape.ts';
 import { sha256, type Json } from './util.ts';
@@ -15,7 +17,7 @@ export interface Recording {
   body?: Json;
 }
 
-interface Endpoint {
+export interface Endpoint {
   method: string;
   template: string;
   statuses: Record<string, number>;
@@ -33,12 +35,6 @@ export interface LearnedMatch {
 }
 
 const MAX_ENDPOINTS = 2000;
-
-const writeAtomic = (file: string, data: unknown) => {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
-  renameSync(tmp, file);
-};
 
 /** Recordings and learned shapes for one service, kept as readable JSON files. */
 export class Store {
@@ -97,9 +93,10 @@ export class Store {
     }
   }
 
-  save(key: string, rec: Recording): void {
+  /** Returns false if this is what was already stored. */
+  save(key: string, rec: Recording): boolean {
     const content = sha256(JSON.stringify([rec.status, rec.headers, rec.body ?? null]));
-    if (this.files.has(key) && this.lastContent.get(key) === content) return;
+    if (this.files.has(key) && this.lastContent.get(key) === content) return false;
     const slug = rec.path.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'root';
     const file = `${rec.method}_${slug}_${key}.json`;
     writeAtomic(join(this.dir, file), rec);
@@ -112,18 +109,21 @@ export class Store {
       this.files.delete(oldKey);
       this.lastContent.delete(oldKey);
     }
+    return true;
   }
 
-  learn(method: string, path: string, status: number, body: Json | undefined): void {
+  /** Returns how the response differs from everything seen on this endpoint before. */
+  learn(method: string, path: string, status: number, body: Json | undefined): Difference[] {
     const { template, params } = inferTemplate(path, this.hints);
     const id = `${method} ${template}`;
     let e = this.endpoints.get(id);
     if (!e) {
-      if (this.endpoints.size >= MAX_ENDPOINTS) return;
+      if (this.endpoints.size >= MAX_ENDPOINTS) return [];
       e = { method, template, statuses: {}, shape: emptyShape(), links: {} };
       this.endpoints.set(id, e);
     }
     e.statuses[status] = (e.statuses[status] ?? 0) + 1;
+    const differences = body === undefined ? [] : compareToShape(e.shape, body);
     if (body !== undefined) {
       observe(e.shape, body);
       for (const [name, value] of Object.entries(params)) {
@@ -132,7 +132,41 @@ export class Store {
         e.links[name] = known ? known.filter((p) => found.includes(p)) : found;
       }
     }
+    this.changed();
+    return differences;
+  }
+
+  private changed(): void {
     this.timer ??= setTimeout(() => this.flush(), 1000).unref();
+  }
+
+  templateOf(path: string): string {
+    return inferTemplate(path, this.hints).template;
+  }
+
+  optional(method: string, path: string): string[] {
+    const e = this.endpoints.get(`${method} ${this.templateOf(path)}`);
+    return e ? optionalFields(e.shape) : [];
+  }
+
+  listEndpoints(): Endpoint[] {
+    return [...this.endpoints.values()];
+  }
+
+  *recordings(): Generator<{ key: string; recording: Recording }> {
+    for (const key of [...this.files.keys()]) {
+      const recording = this.find(key);
+      if (recording) yield { key, recording };
+    }
+  }
+
+  /** Take over what another Understub learned, if it has seen more. */
+  adopt(e: Endpoint): boolean {
+    const id = `${e.method} ${e.template}`;
+    if ((this.endpoints.get(id)?.shape.n ?? -1) >= e.shape.n || this.endpoints.size >= MAX_ENDPOINTS) return false;
+    this.endpoints.set(id, e);
+    this.changed();
+    return true;
   }
 
   learned(method: string, path: string): LearnedMatch | undefined {

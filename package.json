@@ -1,6 +1,6 @@
 {
   "name": "understub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A stand-in for flaky or unfinished APIs: records, learns, and takes over when a service goes down.",
   "license": "MIT",
   "homepage": "https://github.com/understub/understub#readme",

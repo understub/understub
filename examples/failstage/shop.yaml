@@ -1,0 +1,35 @@
+openapi: 3.1.0
+info: { title: Shop, version: 1.0.0 }
+paths:
+  /products/{id}:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, price]
+                properties:
+                  id: { type: integer }
+                  name: { type: string }
+                  price: { type: number, minimum: 5, maximum: 200 }
+                  badge: { type: string, enum: [New, Popular] }
+  /products/{id}/reviews:
+    get:
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 2
+                maxItems: 4
+                items:
+                  type: object
+                  required: [id, summary]
+                  properties:
+                    id: { type: integer }
+                    summary: { type: string }
