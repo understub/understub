@@ -1,4 +1,4 @@
-<img src="site/public/logo.svg" width="72" alt="">
+<img src="https://understub.com/logo.svg" width="72" alt="">
 
 # Understub
 
@@ -8,17 +8,14 @@ A stand-in for flaky or unfinished APIs. Understub sits between your app and its
 
 ## Start
 
-Needs Node.js 22.18 or later. Understub is an early version and is not on npm yet.
+Needs Node.js 22.18 or later. Understub is an early version.
 
 ```sh
-git clone https://github.com/understub/understub.git
-cd understub
-npm install && npm run build
-node dist/cli.js init     # creates understub.yaml
-node dist/cli.js start
+npx understub init     # creates understub.yaml
+npx understub start
 ```
 
-Then change your app's base URL from `https://orders.staging.example.com` to `http://localhost:4010/orders`. `npm run demo` starts a fake unreliable service to experiment with.
+Then change your app's base URL from `https://orders.staging.example.com` to `http://localhost:4010/orders`. 
 
 ## Where a response comes from
 
@@ -49,6 +46,12 @@ Only connection errors, timeouts, 502, 503 and 504 count as an outage. Other err
 - OpenAPI `$ref`s to other files are not supported; bundle the spec first.
 
 ## Develop
+
+```sh
+git clone https://github.com/understub/understub.git
+cd understub && npm install
+npm run demo     # a fake unreliable service to experiment with
+```
 
 `npm test`, `npm run typecheck`. The landing page is its own project in `site/` and deploys from `main`. Data lives in `.understub/` as readable JSON.
 
