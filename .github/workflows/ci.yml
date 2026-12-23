@@ -4,12 +4,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  # release.yml runs the same tests before each release.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A release on main must not cancel the usual run, or the other way round.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

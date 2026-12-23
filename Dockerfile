@@ -1,10 +1,11 @@
-FROM node:24-slim AS build
+# The result is the same for every platform, so it is built only once.
+FROM --platform=$BUILDPLATFORM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev && mkdir /data
 
 FROM node:24-slim
 ENV NODE_ENV=production UNDERSTUB_DATA_DIR=/data
@@ -12,7 +13,7 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-RUN install -d -o node /data
+COPY --from=build --chown=node:node /data /data
 USER node
 VOLUME /data
 EXPOSE 4010

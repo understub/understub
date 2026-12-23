@@ -1,0 +1,141 @@
+name: Release
+
+# To release, raise "version" in package.json and merge. If that version has no
+# tag yet, this tests it, publishes it to npm and as a container image, and then
+# tags it. A run that failed halfway can simply be run again.
+on:
+  push:
+    branches: [main]
+    paths: [package.json, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  pack:
+    if: github.repository == 'understub/understub' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      needed: ${{ steps.version.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: See if this version was released before
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version package.json)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::\"$version\" is not a version such as 1.2.3."
+            exit 1
+          fi
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
+          needed=true
+          if grep -qx "refs/tags/v$version" <<<"$tags"; then needed=false; fi
+          echo "Version $version, release needed: $needed"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "needed=$needed" >>"$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.version.outputs.needed == 'true'
+        with:
+          node-version: 24
+      - if: steps.version.outputs.needed == 'true'
+        run: |
+          npm ci
+          npm run build
+          mkdir packed
+          npm pack --ignore-scripts --pack-destination packed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.needed == 'true'
+        with:
+          name: package
+          path: packed
+          retention-days: 7
+
+  test:
+    needs: pack
+    if: needs.pack.outputs.needed == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  npm:
+    needs: [pack, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    # npm trusts this workflow, so there is no npm token to steal. No code from
+    # the repository or its dependencies runs in this job.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: packed
+      - env:
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' \
+            "https://registry.npmjs.org/understub/$VERSION")
+          case $status in
+            200) echo "understub $VERSION is already on npm." ;;
+            404) npm publish "./packed/understub-$VERSION.tgz" --access public --ignore-scripts ;;
+            *) echo "::error::npm answered $status."; exit 1 ;;
+          esac
+
+  image:
+    needs: [pack, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/understub/understub:${{ needs.pack.outputs.version }}
+            ghcr.io/understub/understub:latest
+          labels: |
+            org.opencontainers.image.title=Understub
+            org.opencontainers.image.description=A stand-in for flaky or unfinished APIs
+            org.opencontainers.image.source=https://github.com/understub/understub
+            org.opencontainers.image.version=${{ needs.pack.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+
+  # Last, because the tag marks the release as done.
+  tag:
+    needs: [pack, npm, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
