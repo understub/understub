@@ -1,7 +1,6 @@
 {
   "name": "understub",
   "version": "0.1.0",
-  "private": true,
   "description": "A stand-in for flaky or unfinished APIs: records, learns, and takes over when a service goes down.",
   "license": "MIT",
   "homepage": "https://github.com/understub/understub#readme",
@@ -24,7 +23,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test 'test/*.test.ts'",
     "dev": "node src/cli.ts start",
-    "demo": "node demo/run.ts"
+    "demo": "node demo/run.ts",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
     "@faker-js/faker": "^10.6.0",
@@ -33,5 +33,14 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "typescript": "^7.1.2"
-  }
+  },
+  "keywords": [
+    "api",
+    "mock",
+    "proxy",
+    "openapi",
+    "staging",
+    "record-replay",
+    "synthetic-data"
+  ]
 }
