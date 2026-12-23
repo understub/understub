@@ -33,14 +33,28 @@ server: {
 
 ```yaml
 # understub.yaml: every address you open the app on
-cors: [https://local.example.com, https://local.example.se]
+cors: [https://local.example.com]
 ```
 
 Cookies, and tokens your app keeps in localStorage, then reach the real service as before. Any dev server with a proxy works the same way. Load the button from `/__understub/widget.js`.
 
 Without HTTPS you can skip the proxy and call `http://local.example.com:4010/orders`, since cookies are shared between ports.
 
-If each country has its own data on the same API address, add the header that tells them apart to `vary`, so that recordings are not mixed up.
+### If each country has its own domain
+
+When a page on `.dk` calls services on `.dk`, and a page on `.se` calls them on `.se`, use `{tld}`:
+
+```yaml
+tlds: [com, dk, se]        # the first is used when a request does not tell
+cors: ["https://local.example.{tld}"]
+services:
+  orders:
+    target: https://orders.staging.example.{tld}
+```
+
+Requests then go to the same domain as the page, so its cookies and origin match. Behind a proxy or a server of your own, Understub looks at `X-Forwarded-Host`.
+
+All countries share their recordings, so what was learned on `.dk` also stands in on `.se`. If their data differs, add the header that tells them apart to `vary`, such as `vary: [host]`.
 
 ## Where a response comes from
 
@@ -123,7 +137,7 @@ Set `database` in the config, or `UNDERSTUB_DATABASE_URL`, to `postgres://user:p
 
 ## Settings
 
-`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `database` (or `UNDERSTUB_DATABASE_URL`), `token`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
+`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `database` (or `UNDERSTUB_DATABASE_URL`), `token`, `tlds`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
 
 ## Good to know
 

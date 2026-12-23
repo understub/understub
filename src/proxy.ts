@@ -222,9 +222,23 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     };
   }
 
+  /** The service on the domain that the page is on. Only listed endings count, so a request cannot pick any other address. */
+  const targetFor = (svc: Service, req: IncomingMessage): URL => {
+    const { targets, target } = svc.config;
+    if (!targets.size) return target!;
+    const nameOf = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).hostname : '');
+    const { origin, referer, host, 'x-forwarded-host': forwarded } = req.headers;
+    for (const name of [nameOf(origin), hostName(String(forwarded ?? '').split(',')[0]), hostName(host), nameOf(referer)]) {
+      // The longest one first, so that co.uk wins over uk.
+      const tld = [...targets.keys()].sort((a, b) => b.length - a.length).find((t) => name.endsWith(`.${t}`));
+      if (tld) return targets.get(tld)!;
+    }
+    return target!;
+  };
+
   const forward = (svc: Service, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
     new Promise<Outcome>((resolve) => {
-      const target = svc.config.target!;
+      const target = targetFor(svc, req);
       const secure = target.protocol === 'https:';
       const safe = ex.method === 'GET' || ex.method === 'HEAD';
       const headers = withoutHopByHop(req.headers);
@@ -417,6 +431,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       name: svc.config.name,
       prefix: svc.config.prefix || '/',
       target: svc.config.target ? svc.config.target.origin : null,
+      tlds: [...svc.config.targets.keys()],
       mode: svc.mode,
       configuredMode: svc.config.mode,
       serving: svc.mode === 'mock' || (svc.mode === 'auto' && svc.breaker.open) ? 'mock' : 'live',

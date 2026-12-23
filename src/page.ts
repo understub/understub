@@ -61,7 +61,7 @@ const draw=d=>{
     const why=s.serving==='mock'?(s.mode==='mock'?'Mocked because it is set to Mock.':'Mocked because the service is down: '+(s.lastError||'unknown reason')+'.'):s.lastError?'Last problem: '+s.lastError+'.':'';
     const info=el('div',{},
       el('h3',{},s.name,el('span',{className:'tag '+s.serving,textContent:s.serving==='mock'?'Mocked':'Live'})),
-      el('p',{className:'soft',textContent:s.prefix+(s.target?' → '+s.target:' (no live service yet)')+' · '+facts.join(' · ')}));
+      el('p',{className:'soft',textContent:s.prefix+(s.target?' → '+s.target+(s.tlds.length>1?' (and '+s.tlds.slice(1).map(t=>'.'+t).join(', ')+')':''):' (no live service yet)')+' · '+facts.join(' · ')}));
     if(why)info.append(el('p',{textContent:why}));
     if(s.remembered)info.append(el('p',{},s.remembered+' mocked change'+(s.remembered>1?'s':'')+' remembered. ',el('button',{id:'forget-'+s.name,className:'link',textContent:'Forget them',disabled:!d.canControl,onclick:()=>act('forget',{service:s.name})})));
     const modes=el('div',{className:'modes'},...['auto','live','mock'].map(m=>{

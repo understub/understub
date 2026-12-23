@@ -119,8 +119,13 @@ export function record(
 /** Point redirects and pagination links that lead to the target back through the proxy. */
 export function rebase(c: ServiceConfig, header: string, value: string): string {
   if (!c.target || (header !== 'location' && header !== 'link')) return value;
-  const base = c.target.pathname.replace(/\/+$/, '');
-  const absolute = c.target.origin + base;
+  for (const target of c.targets.size ? c.targets.values() : [c.target]) value = rebaseFrom(target, c, header, value);
+  return value;
+}
+
+function rebaseFrom(target: URL, c: ServiceConfig, header: string, value: string): string {
+  const base = target.pathname.replace(/\/+$/, '');
+  const absolute = target.origin + base;
   if (header === 'link') return value.replaceAll(`<${absolute}/`, `<${c.prefix}/`).replaceAll(`<${base}/`, `<${c.prefix}/`);
   if (value === absolute || value.startsWith(`${absolute}/`)) return c.prefix + value.slice(absolute.length);
   if (value.startsWith('/') && !value.startsWith('//') && value.startsWith(`${base}/`)) return c.prefix + value.slice(base.length);

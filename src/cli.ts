@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   app.server.listen(config.port, config.host, () => {
     const a = app.server.address() as { port: number };
     console.log(`understub listening on http://${config.host}:${a.port}`);
-    for (const s of config.services) console.log(`  ${s.prefix || '/'} -> ${s.target?.href ?? '(no target)'} [${s.mode}]`);
+    for (const s of config.services) console.log(`  ${s.prefix || '/'} -> ${s.target?.href ?? '(no target)'}${s.targets.size > 1 ? ` (and ${[...s.targets.keys()].slice(1).map((t) => `.${t}`).join(', ')})` : ''} [${s.mode}]`);
     console.log(`  status page: http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${a.port}/__understub`);
     if (!config.token && !/^(localhost|127\.|::1)/.test(config.host)) {
       console.log('  no "token" in the config, so modes cannot be switched and recordings cannot be shared');

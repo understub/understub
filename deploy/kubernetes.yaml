@@ -17,6 +17,8 @@ data:
     token: ${UNDERSTUB_TOKEN}
     # Addresses of pages that call Understub from the browser, if any:
     # cors: [https://syst.example.com]
+    # If services have an address for each country, list the endings and use {tld} in the targets:
+    # tlds: [dk, se, no]
     services:
       orders:
         target: http://orders.default.svc.cluster.local
