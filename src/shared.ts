@@ -66,16 +66,13 @@ export interface Stores {
 }
 
 const working = new Set<string>();
-const discard = (dir: string) => {
-  rmSync(dir, { recursive: true, force: true });
-  working.delete(dir);
-};
+const discard = (dir: string) => rmSync(dir, { recursive: true, force: true });
 
 /** With a database, the local files are only a working copy, in a folder that goes away afterwards. */
 export function openStores(config: Config, log: (line: string) => void = console.log): Stores {
   if (!config.database) return { services: createServices(config), outages: outageJournal(config), changes: changeJournal(config) };
   const dataDir = mkdtempSync(join(tmpdir(), 'understub-'));
-  // Recordings should not stay behind when a command fails halfway.
+  // Recordings should not stay behind when a command fails halfway, or when a delayed save comes after closing.
   if (!working.size) process.once('exit', () => working.forEach(discard));
   working.add(dataDir);
   const local = { ...config, dataDir };
