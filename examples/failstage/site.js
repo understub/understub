@@ -2,7 +2,10 @@
 import http from 'node:http';
 
 const { FAILSTAGE_URL = 'http://localhost:8787', FAILSTAGE_KEY = '' } = process.env;
+// Shows a button while something is mocked. Left out of outage tests, which compare how pages look.
+const widget = process.env.FAILSTAGE_RUN ? '' : '<script src="http://localhost:4010/__understub/widget.js"></script>';
 const page = `<!doctype html><html lang="en"><title>Shop</title>
+${widget}
 <script src="${FAILSTAGE_URL}/sdk.js" data-key="${FAILSTAGE_KEY}"></script>
 <main><h1 id="name">Loading…</h1><p id="price"></p><p id="badge"></p>
 <p>Made to last, and repaired for free for as long as you own it. Choose standard delivery in two to four days, or collect it from a shop near you.</p>

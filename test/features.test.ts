@@ -128,7 +128,9 @@ test('only this machine, or whoever has the token, can switch modes', async () =
   const mode = (value: string, headers = {}) => ({ ...post({ service: 'shop', mode: value }), headers: { 'content-type': 'application/json', ...headers } });
   await open.call('/shop/orders');
   assert.equal((await open.call('/__understub/mode', mode('mock', { origin: 'https://evil.com' }))).status, 403);
-  assert.equal((await open.call('/__understub/mode', mode('mock', { origin: 'http://localhost:9999' }))).status, 403);
+  assert.equal((await open.call('/__understub/mode', mode('mock', { origin: 'http://localhost.evil.com' }))).status, 403);
+  assert.equal((await open.call('/__understub/mode', mode('auto', { origin: 'http://localhost:9999' }))).status, 200, 'the widget in a local app');
+  assert.equal((await open.call('/__understub/export', { headers: { origin: 'http://localhost:9999' } })).status, 403);
   assert.equal((await open.call('/__understub/mode', mode('mock', { origin: open.base }))).status, 200);
   assert.equal((await open.call('/shop/orders')).source, 'recording');
   assert.equal((await open.call('/__understub/mode', mode('nonsense'))).status, 400);
@@ -142,6 +144,12 @@ test('only this machine, or whoever has the token, can switch modes', async () =
   assert.equal((await locked.call('/__understub/mode', mode('mock', { authorization: 'Bearer wrong' }))).status, 403);
   assert.equal((await locked.call('/__understub/mode', mode('mock', { authorization: 'Bearer a-long-enough-token' }))).status, 200);
   assert.deepEqual([(await locked.call('/__understub/status')).body.canControl], [false]);
+
+  const wild = await setup({}, { cors: ['*'] });
+  assert.equal((await wild.call('/__understub/mode', mode('mock', { origin: 'https://evil.com' }))).status, 403, 'a wildcard is for reading only');
+  const widget = await wild.call('/__understub/widget.js');
+  assert.match(widget.headers.get('content-type')!, /javascript/);
+  new Function(widget.body); // throws if the script has a syntax error
 
   const shared = await setup({}, { host: '0.0.0.0' });
   assert.equal((await shared.call('/__understub/mode', mode('mock'))).status, 403, 'a shared host needs a token');

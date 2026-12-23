@@ -1,7 +1,7 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { createAdmin } from './admin.ts';
+import { createAdmin, isLocalOrigin } from './admin.ts';
 import type { Config, Mode } from './config.ts';
 import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
@@ -71,8 +71,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
 
   const originAllowed = (origin: string) =>
-    config.cors.includes('*') || config.cors.includes(origin) ||
-    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+    config.cors.includes('*') || config.cors.includes(origin) || isLocalOrigin(origin);
 
   /** CORS for allowed browser origins, whether the answer is live or mocked. */
   const cors = (req: IncomingMessage, headers: OutgoingHttpHeaders): OutgoingHttpHeaders => {

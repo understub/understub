@@ -5,8 +5,12 @@ import { PAGE } from './page.ts';
 import { parseJson, type Service } from './recorder.ts';
 import { exportAll } from './share.ts';
 import { isObject, sha256 } from './util.ts';
+import { WIDGET } from './widget.ts';
 
 type SendJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown, headers?: OutgoingHttpHeaders) => void;
+
+/** Any port on this machine. */
+export const isLocalOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 
 const isLoopback = (host: string) => /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(host);
 
@@ -18,8 +22,11 @@ export function createAdmin({ config, services, status, setMode, log }: {
   setMode: (svc: Service, mode: Mode) => void;
   log: (line: string) => void;
 }) {
-  /** With a token, whoever has it. Without one, only pages and programs on this machine. */
-  const mayControl = (req: IncomingMessage): boolean => {
+  /**
+   * With a token, whoever has it. Without one, only programs and pages on this machine.
+   * `otherApps` also lets in pages of your own apps, for the widget: localhost, and origins listed by name.
+   */
+  const mayControl = (req: IncomingMessage, otherApps: boolean): boolean => {
     if (config.token) {
       const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
       return timingSafeEqual(Buffer.from(sha256(given)), Buffer.from(sha256(config.token)));
@@ -28,7 +35,8 @@ export function createAdmin({ config, services, status, setMode, log }: {
     // Checking Host and Origin stops other websites from reaching a local Understub through the browser.
     const { origin } = req.headers;
     return isLoopback(config.host) && isLoopback(host.replace(/:\d+$/, '')) &&
-      (origin === undefined || (URL.canParse(origin) && new URL(origin).host === host));
+      (origin === undefined || (URL.canParse(origin) && new URL(origin).host === host) ||
+        (otherApps && (isLocalOrigin(origin) || config.cors.includes(origin))));
   };
 
   const readSmall = async (req: IncomingMessage): Promise<unknown> => {
@@ -48,13 +56,24 @@ export function createAdmin({ config, services, status, setMode, log }: {
       res.end(PAGE);
       return;
     }
+    if (route === 'GET /__understub/widget.js') {
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-cache',
+        'cross-origin-resource-policy': 'cross-origin',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(WIDGET);
+      return;
+    }
     if (route === 'GET /__understub/status') {
-      return sendJson(req, res, 200, { ...status(), canControl: mayControl(req), needsToken: Boolean(config.token) });
+      return sendJson(req, res, 200, { ...status(), canControl: mayControl(req, true), needsToken: Boolean(config.token) });
     }
     if (!['POST /__understub/mode', 'POST /__understub/forget', 'GET /__understub/export'].includes(route)) {
       return sendJson(req, res, 404, { error: 'understub: no such page' });
     }
-    if (!mayControl(req)) {
+    // Downloading everything is more than a widget needs, so other apps' pages cannot.
+    if (!mayControl(req, !route.endsWith('/export'))) {
       const why = config.token ? 'this needs the token from the config' : 'set "token" in the config to do this from another machine';
       return sendJson(req, res, 403, { error: `understub: ${why}` });
     }

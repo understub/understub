@@ -32,6 +32,18 @@ Mocked responses also carry `x-understub-reason`. The status page at `/__underst
 
 Only connection errors, timeouts, 502, 503 and 504 count as an outage. Other errors, including 500, pass through so real bugs stay visible.
 
+## See it in your app
+
+Add this to your app in development and staging, before its other scripts:
+
+```html
+<script src="http://localhost:4010/__understub/widget.js"></script>
+```
+
+While something is mocked, a small button appears in the corner. It opens a panel with the requests this page made, where each answer came from, and the mode switches. When everything is live, there is no button. Add `data-position="left"` to move it.
+
+Leave it out of production builds. If your app runs anywhere but localhost, list its origin under `cors`. With a content security policy, allow Understub's address in `script-src` and `connect-src`.
+
 ## Fill it before you need it
 
 Understub can only stand in for what it has seen, or what a spec describes. Besides normal use, there are two quick ways to teach it. Stop a running Understub that uses the same folder first.
