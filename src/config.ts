@@ -1,0 +1,139 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { isObject } from './util.ts';
+
+export type Mode = 'auto' | 'live' | 'mock';
+
+export interface ServiceConfig {
+  name: string;
+  /** Path prefix on the proxy, without a trailing slash. */
+  prefix: string;
+  target?: URL;
+  mode: Mode;
+  timeoutMs: number;
+  failuresToOpen: number;
+  retryEveryMs: number;
+  openapi?: string;
+  /** Path templates for IDs that cannot be recognised automatically, e.g. /users/{username}. */
+  paths: string[];
+  /** Request headers that change the response, e.g. a tenant ID. */
+  vary: string[];
+}
+
+export interface Config {
+  host: string;
+  port: number;
+  dataDir: string;
+  /** Extra origins allowed to call the proxy from a browser; localhost always is. */
+  cors: string[];
+  redact: string[];
+  maxBodyBytes: number;
+  maxRecordings: number;
+  services: ServiceConfig[];
+}
+
+export class ConfigError extends Error {}
+
+const fail = (msg: string): never => {
+  throw new ConfigError(msg);
+};
+
+const duration = (v: unknown, where: string, fallback: number): number => {
+  if (v === undefined) return fallback;
+  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/.exec(String(v));
+  const ms = m ? Number(m[1]) * { ms: 1, s: 1000, m: 60_000 }[(m[2] ?? 'ms') as 'ms' | 's' | 'm'] : 0;
+  return ms > 0 ? ms : fail(`${where}: expected a duration such as 500ms or 3s, got "${v}"`);
+};
+
+const integer = (v: unknown, where: string, fallback: number, min = 1): number => {
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min ? n : fail(`${where}: expected a whole number of at least ${min}, got "${v}"`);
+};
+
+const strings = (v: unknown, where: string): string[] => {
+  if (v === undefined) return [];
+  return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : fail(`${where}: expected a list of strings`);
+};
+
+const onlyKeys = (obj: object, allowed: string[], where: string) => {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.includes(k)) fail(`${where}: unknown setting "${k}" (expected one of: ${allowed.join(', ')})`);
+  }
+};
+
+export function parseConfig(raw: unknown, baseDir: string): Config {
+  if (!isObject(raw)) return fail('config must be a YAML mapping with a "services" section');
+  onlyKeys(raw, ['host', 'port', 'dataDir', 'cors', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
+  if (!isObject(raw.services) || !Object.keys(raw.services).length) return fail('config: define at least one service');
+
+  const services = Object.entries(raw.services).map(([name, s]): ServiceConfig => {
+    const at = `services.${name}`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) fail(`${at}: use only letters, digits, "-" and "_" in names`);
+    if (!isObject(s)) return fail(`${at}: expected a mapping`);
+    onlyKeys(s, ['target', 'mode', 'prefix', 'timeout', 'failures', 'retryEvery', 'openapi', 'paths', 'vary'], at);
+
+    const mode: Mode = s.mode ?? 'auto';
+    if (!['auto', 'live', 'mock'].includes(mode)) fail(`${at}.mode: expected auto, live or mock, got "${mode}"`);
+    let target: URL | undefined;
+    if (s.target) {
+      if (!URL.canParse(s.target)) fail(`${at}.target: "${s.target}" is not a valid URL`);
+      target = new URL(s.target);
+      if (!/^https?:$/.test(target.protocol)) fail(`${at}.target: must be http or https`);
+    } else if (mode !== 'mock') fail(`${at}: "target" is required unless mode is mock`);
+
+    const prefix = String(s.prefix ?? `/${name}`).replace(/\/+$/, '');
+    if (prefix && !prefix.startsWith('/')) fail(`${at}.prefix: must start with "/"`);
+    return {
+      name, prefix, target, mode,
+      timeoutMs: duration(s.timeout, `${at}.timeout`, 3000),
+      failuresToOpen: integer(s.failures, `${at}.failures`, 3),
+      retryEveryMs: duration(s.retryEvery, `${at}.retryEvery`, 10_000),
+      openapi: s.openapi === undefined ? undefined : resolve(baseDir, String(s.openapi)),
+      paths: strings(s.paths, `${at}.paths`),
+      vary: strings(s.vary, `${at}.vary`).map((h) => h.toLowerCase()),
+    };
+  });
+
+  const seen = new Map<string, string>();
+  for (const s of services) {
+    if (seen.has(s.prefix)) fail(`services ${seen.get(s.prefix)} and ${s.name} share the prefix "${s.prefix}"`);
+    seen.set(s.prefix, s.name);
+  }
+  return {
+    host: raw.host ?? '127.0.0.1',
+    port: integer(raw.port, 'port', 4010, 0),
+    dataDir: resolve(baseDir, raw.dataDir ?? '.understub'),
+    cors: strings(raw.cors, 'cors'),
+    redact: strings(raw.redact, 'redact'),
+    maxBodyBytes: integer(raw.maxBodyBytes, 'maxBodyBytes', 10 * 1024 * 1024),
+    maxRecordings: integer(raw.maxRecordings, 'maxRecordings', 5000),
+    services,
+  };
+}
+
+export function loadConfig(file: string): Config {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return fail(`cannot read ${file} (run "understub init" to create one)`);
+  }
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch (e) {
+    return fail(`${file}: ${(e as Error).message}`);
+  }
+  // Expand ${VAR} in values after parsing, so comments and env contents cannot alter the YAML.
+  const expand = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      return v.replace(/\$\{(\w+)\}/g, (_, k) => process.env[k] ?? fail(`${file}: environment variable ${k} is not set`));
+    }
+    if (Array.isArray(v)) return v.map(expand);
+    if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)]));
+    return v;
+  };
+  return parseConfig(expand(raw), dirname(resolve(file)));
+}
