@@ -28,20 +28,48 @@ Every proxied response has an `x-understub-source` header:
 | `synthetic` | Generated from the OpenAPI spec, or else from the learned shape |
 | `none` | Nothing is known about this endpoint (502) |
 
-Mocked responses also carry `x-understub-reason`. `GET /__understub/status` shows the state of each service.
+Mocked responses also carry `x-understub-reason`. The status page at `/__understub` shows what is mocked and why, and lets you switch a service between Auto, Live and Mock until the next restart.
 
 Only connection errors, timeouts, 502, 503 and 504 count as an outage. Other errors, including 500, pass through so real bugs stay visible.
 
+## Fill it before you need it
+
+Understub can only stand in for what it has seen, or what a spec describes. Besides normal use, there are two quick ways to teach it. Stop a running Understub that uses the same folder first.
+
+- **From a browser:** use your app, save the network tab as a HAR file, then run `npx understub import session.har`. Choose the option that includes sensitive data only if you need it; Understub redacts what it recognises, but the HAR file itself keeps everything.
+- **From a colleague or staging:** `npx understub pull https://understub.staging.example.com` copies its recordings. The other side needs a `token` in its config; pass it as `UNDERSTUB_TOKEN`.
+
+## When an API changes
+
+Live responses are compared with earlier ones, and with the OpenAPI spec if there is one. A field that disappears, changes type or becomes null is logged, shown on the status page and listed by `npx understub changes`. Only field names are stored, not values.
+
+## Run it for a team
+
+```sh
+echo "UNDERSTUB_TOKEN=$(openssl rand -hex 16)" > .env
+docker compose up -d
+```
+
+`compose.yaml` expects your `understub.yaml` next to it, with `token: ${UNDERSTUB_TOKEN}`. Without a token, modes can only be switched on the same machine and nothing can be pulled.
+
+## With Failstage
+
+[Failstage](https://failstage.com) breaks healthy services on purpose to show what your pages do. Understub gives it steady responses in CI, so a real staging outage cannot spoil the result. [`examples/failstage`](examples/failstage) is a working setup.
+
+- `npx understub failstage scenarios` turns outages that really happened into scenarios in `failstage.json`.
+- `npx understub failstage coverage` lists endpoints that your pages use but Understub cannot stand in for yet.
+- `optionalHints: true` tells Failstage which fields are really optional, for its `partial` failure.
+
 ## Settings
 
-`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir`, `cors`, `redact`, `maxBodyBytes`, `maxRecordings`.
+`understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `token`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
 
 ## Good to know
 
-- **Mocked writes save nothing.** They return a realistic success, and later reads will not include the change. A write that timed out may still have reached the real service.
+- **Mocked writes are never sent to the service.** Later reads show them while it is mocked, and they are forgotten once live data is back or Understub restarts. Set `writes: fake` to turn that off. A write that timed out may still have reached the real service.
 - **Recordings are shared between users** of one Understub. If responses differ by tenant or user, list the deciding header under `vary`.
 - **Secrets:** request headers and bodies, and `set-cookie`, are never stored. Token-like fields are redacted by name and format. That is a best effort, so add your own under `redact`. Other response data is stored as is; do not point this at production.
-- **Understub has no login of its own.** It listens on localhost by default. On a shared host, keep it on an internal network.
+- **The proxy has no login.** The token protects switching and sharing, not the responses themselves. It listens on localhost by default; keep a shared one on an internal network.
 - Only JSON (and empty) responses are recorded. Integers above 2^53 lose precision when replayed.
 - OpenAPI `$ref`s to other files are not supported; bundle the spec first.
 

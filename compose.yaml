@@ -1,0 +1,17 @@
+# For shared staging. Put your understub.yaml next to this file, with:
+#   token: ${UNDERSTUB_TOKEN}
+services:
+  understub:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Local only. Put it on your internal network, or behind a proxy with HTTPS, to share it.
+      - "127.0.0.1:4010:4010"
+    environment:
+      UNDERSTUB_TOKEN: ${UNDERSTUB_TOKEN:?Set UNDERSTUB_TOKEN in .env. Create one with "openssl rand -hex 16".}
+    volumes:
+      - ./understub.yaml:/config/understub.yaml:ro
+      - data:/data
+
+volumes:
+  data:

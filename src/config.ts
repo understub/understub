@@ -5,6 +5,9 @@ import { isObject } from './util.ts';
 
 export type Mode = 'auto' | 'live' | 'mock';
 
+/** `remember` shows mocked writes in later reads; `fake` only answers them. */
+export type Writes = 'remember' | 'fake';
+
 export interface ServiceConfig {
   name: string;
   /** Path prefix on the proxy, without a trailing slash. */
@@ -19,6 +22,7 @@ export interface ServiceConfig {
   paths: string[];
   /** Request headers that change the response, e.g. a tenant ID. */
   vary: string[];
+  writes: Writes;
 }
 
 export interface Config {
@@ -27,6 +31,10 @@ export interface Config {
   dataDir: string;
   /** Extra origins allowed to call the proxy from a browser; localhost always is. */
   cors: string[];
+  /** Needed to change modes or download recordings when not on localhost. */
+  token?: string;
+  /** Tell Failstage which fields are really optional, through a response header. */
+  optionalHints: boolean;
   redact: string[];
   maxBodyBytes: number;
   maxRecordings: number;
@@ -65,17 +73,19 @@ const onlyKeys = (obj: object, allowed: string[], where: string) => {
 
 export function parseConfig(raw: unknown, baseDir: string): Config {
   if (!isObject(raw)) return fail('config must be a YAML mapping with a "services" section');
-  onlyKeys(raw, ['host', 'port', 'dataDir', 'cors', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
+  onlyKeys(raw, ['host', 'port', 'dataDir', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
   if (!isObject(raw.services) || !Object.keys(raw.services).length) return fail('config: define at least one service');
 
   const services = Object.entries(raw.services).map(([name, s]): ServiceConfig => {
     const at = `services.${name}`;
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) fail(`${at}: use only letters, digits, "-" and "_" in names`);
     if (!isObject(s)) return fail(`${at}: expected a mapping`);
-    onlyKeys(s, ['target', 'mode', 'prefix', 'timeout', 'failures', 'retryEvery', 'openapi', 'paths', 'vary'], at);
+    onlyKeys(s, ['target', 'mode', 'prefix', 'timeout', 'failures', 'retryEvery', 'openapi', 'paths', 'vary', 'writes'], at);
 
     const mode: Mode = s.mode ?? 'auto';
     if (!['auto', 'live', 'mock'].includes(mode)) fail(`${at}.mode: expected auto, live or mock, got "${mode}"`);
+    const writes: Writes = s.writes ?? 'remember';
+    if (!['remember', 'fake'].includes(writes)) fail(`${at}.writes: expected remember or fake, got "${writes}"`);
     let target: URL | undefined;
     if (s.target) {
       if (!URL.canParse(s.target)) fail(`${at}.target: "${s.target}" is not a valid URL`);
@@ -86,7 +96,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     const prefix = String(s.prefix ?? `/${name}`).replace(/\/+$/, '');
     if (prefix && !prefix.startsWith('/')) fail(`${at}.prefix: must start with "/"`);
     return {
-      name, prefix, target, mode,
+      name, prefix, target, mode, writes,
       timeoutMs: duration(s.timeout, `${at}.timeout`, 3000),
       failuresToOpen: integer(s.failures, `${at}.failures`, 3),
       retryEveryMs: duration(s.retryEvery, `${at}.retryEvery`, 10_000),
@@ -96,6 +106,9 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     };
   });
 
+  if (raw.token !== undefined && (typeof raw.token !== 'string' || raw.token.length < 16)) {
+    fail('token: use a text of at least 16 characters, for example from "openssl rand -hex 16"');
+  }
   const seen = new Map<string, string>();
   for (const s of services) {
     if (seen.has(s.prefix)) fail(`services ${seen.get(s.prefix)} and ${s.name} share the prefix "${s.prefix}"`);
@@ -104,7 +117,9 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
   return {
     host: raw.host ?? '127.0.0.1',
     port: integer(raw.port, 'port', 4010, 0),
-    dataDir: resolve(baseDir, raw.dataDir ?? '.understub'),
+    dataDir: resolve(baseDir, process.env.UNDERSTUB_DATA_DIR || (raw.dataDir ?? '.understub')),
+    token: raw.token,
+    optionalHints: raw.optionalHints === true,
     cors: strings(raw.cors, 'cors'),
     redact: strings(raw.redact, 'redact'),
     maxBodyBytes: integer(raw.maxBodyBytes, 'maxBodyBytes', 10 * 1024 * 1024),

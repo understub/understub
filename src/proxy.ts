@@ -1,37 +1,28 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { Breaker } from './breaker.ts';
-import type { Config, ServiceConfig } from './config.ts';
+import { createAdmin } from './admin.ts';
+import type { Config, Mode } from './config.ts';
+import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
-import { OpenApi } from './openapi.ts';
+import {
+  changeJournal, createServices, describeRequest, isJson, outageJournal, parseJson, rebase, record,
+  RECORDED_HEADERS, RECORDED_METHODS, type Exchange, type Outage, type Service,
+} from './recorder.ts';
 import { createScrubber, type Scrubber } from './scrub.ts';
-import { Store } from './store.ts';
-import { canonical, seedOf, sha256, type Json } from './util.ts';
+import { seedOf, type Json } from './util.ts';
 
 const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
-const RECORDED_HEADERS = /^(content-type|content-language|link|location|x-(total|page|per-page|pagination).*)$/;
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
 const LIMIT_PARAMS = ['limit', 'per_page', 'perPage', 'page_size', 'pageSize', 'size', 'take', 'first'];
-const EXPOSED = 'x-understub-source, x-understub-reason, x-understub-recorded-at';
+const EXPOSED = 'x-understub-source, x-understub-reason, x-understub-recorded-at, x-understub-optional';
+const MAX_OUTAGE_ENDPOINTS = 50;
 
-interface Service {
-  config: ServiceConfig;
-  breaker: Breaker;
-  store: Store;
-  openapi?: OpenApi;
-}
-
-interface Exchange {
-  method: string;
-  /** Path below the service prefix, always starting with "/". */
-  path: string;
-  /** Raw query including "?", or empty. */
-  search: string;
-  query: string;
-  body: Buffer;
-  json?: Json;
-  key: string;
+interface Answer {
+  source: 'recording' | 'synthetic';
+  status: number;
+  headers: OutgoingHttpHeaders;
+  body: Json | undefined;
 }
 
 interface Reply {
@@ -50,16 +41,6 @@ export interface Understub {
   status(): object;
   close(): Promise<void>;
 }
-
-const parseJson = (b: Buffer): Json | undefined => {
-  try {
-    return JSON.parse(b.toString('utf8'));
-  } catch {
-    return undefined;
-  }
-};
-
-const isJson = (type: string | undefined) => /[/+]json\b/i.test(type ?? '');
 
 const decompress = (b: Buffer, encoding: string | undefined, max: number): Buffer | undefined => {
   const opts = { maxOutputLength: max * 4 };
@@ -81,14 +62,11 @@ const withoutHopByHop = (h: IncomingHttpHeaders): OutgoingHttpHeaders => {
 
 export function createUnderstub(config: Config, log: (line: string) => void = console.log): Understub {
   const scrub: Scrubber = createScrubber(config.redact);
-  const services: Service[] = config.services
-    .map((c) => ({
-      config: c,
-      breaker: new Breaker(c.failuresToOpen, c.retryEveryMs),
-      store: new Store(config.dataDir, c.name, c.paths, config.maxRecordings),
-      openapi: c.openapi ? new OpenApi(c.openapi) : undefined,
-    }))
-    .sort((a, b) => b.config.prefix.length - a.config.prefix.length);
+  const services = createServices(config);
+  const outages = outageJournal(config);
+  const changes = changeJournal(config);
+  /** Outages going on now, by service. */
+  const current = new Map<string, Outage>();
   // Writes always use a fresh connection, so a stale keep-alive socket cannot fail one midway.
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
 
@@ -137,26 +115,74 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     return Buffer.concat(chunks);
   };
 
-  const record = (svc: Service, ex: Exchange, status: number, headers: IncomingHttpHeaders, raw: Buffer) => {
-    if (status < 200 || status > 299 || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(ex.method)) return;
+  const capture = (svc: Service, ex: Exchange, status: number, headers: IncomingHttpHeaders, raw: Buffer) => {
+    if (status < 200 || status > 299 || !RECORDED_METHODS.includes(ex.method)) return;
     let body: Json | undefined;
     if (raw.length) {
       const text = decompress(raw, headers['content-encoding'], config.maxBodyBytes);
-      const parsed = text && parseJson(text);
-      if (parsed === undefined) return;
-      body = scrub.json(parsed);
+      body = text && parseJson(text);
+      if (body === undefined) return;
     }
-    const kept: Record<string, string> = {};
-    for (const [k, v] of Object.entries(headers)) {
-      if (RECORDED_HEADERS.test(k) && v) kept[k] = scrub.text(rebase(svc.config, k, String(v)));
-    }
+    const plain = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v)]));
     try {
-      const path = scrub.text(ex.path);
-      svc.store.save(ex.key, { recordedAt: new Date().toISOString(), method: ex.method, path, query: ex.query, status, headers: kept, body });
-      svc.store.learn(ex.method, path, status, body);
+      const endpoint = `${ex.method} ${svc.store.templateOf(scrub.text(ex.path))}`;
+      const now = new Date().toISOString();
+      for (const d of record(svc, scrub, ex, { status, headers: plain, body })) {
+        const known = changes.entries.find((c) => c.service === svc.config.name && c.endpoint === endpoint && c.path === d.path && c.kind === d.kind && c.source === d.source);
+        if (known) known.lastSeen = now;
+        else {
+          log(`! ${svc.config.name} changed: ${endpoint}: ${d.message}`);
+          changes.add({ service: svc.config.name, endpoint, ...d, firstSeen: now, lastSeen: now });
+        }
+        changes.changed();
+      }
     } catch (e) {
-      log(`! ${svc.config.name}: could not record ${ex.method} ${ex.path}: ${(e as Error).message}`);
+      log(`! ${svc.config.name}: could not record ${ex.method} ${scrub.text(ex.path)}: ${(e as Error).message}`);
     }
+  };
+
+  /** Which requests an outage affected, for replaying it in tests later. */
+  const noteOutage = (svc: Service, ex: Exchange, reason: string) => {
+    const { name } = svc.config;
+    let o = current.get(name);
+    if (!o) {
+      // A service that comes and goes within a minute is one outage, not many.
+      const last = outages.entries.findLast((x) => x.service === name);
+      if (last?.endedAt && Date.now() - Date.parse(last.endedAt) < 60_000) {
+        o = last;
+        o.endedAt = null;
+        current.set(name, o);
+      }
+    }
+    if (!o) {
+      o = { service: name, startedAt: new Date().toISOString(), endedAt: null, reason, endpoints: [] };
+      current.set(name, o);
+      outages.add(o);
+    }
+    const endpoint = `${ex.method} ${svc.store.templateOf(scrub.text(ex.path))}`;
+    if (!o.endpoints.includes(endpoint) && o.endpoints.length < MAX_OUTAGE_ENDPOINTS) {
+      o.endpoints.push(endpoint);
+      outages.changed();
+    }
+  };
+
+  const recovered = (svc: Service) => {
+    const { name } = svc.config;
+    const o = current.get(name);
+    if (o) {
+      o.endedAt = new Date().toISOString();
+      current.delete(name);
+      outages.changed();
+    }
+    if (svc.memory.size) log(`* ${name}: forgot ${svc.memory.size} mocked change(s), since live data is back`);
+    svc.memory.clear();
+  };
+
+  const setMode = (svc: Service, mode: Mode) => {
+    svc.mode = mode;
+    svc.breaker.reset();
+    if (mode !== 'mock') recovered(svc);
+    log(`* ${svc.config.name} set to ${mode}`);
   };
 
   const forward = (svc: Service, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
@@ -221,6 +247,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         if (typeof out.location === 'string') out.location = rebase(svc.config, 'location', out.location);
         if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => c.replace(/;\s*domain=[^;]*/i, ''));
         out['x-understub-source'] = 'live';
+        if (config.optionalHints) Object.assign(out, hints(svc, ex));
 
         const chunks: Buffer[] = [];
         let size = 0;
@@ -252,14 +279,26 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
           if (GATEWAY_ERRORS.has(status)) return finish({ kind: 'failed', reason: `HTTP ${status}`, reply });
           finish({ kind: 'sent', status });
           send(req, res, reply);
-          record(svc, ex, status, r.headers, reply.body);
+          capture(svc, ex, status, r.headers, reply.body);
         });
       };
       attempt(safe);
     });
 
+  const hints = (svc: Service, ex: Exchange): OutgoingHttpHeaders => {
+    if (!config.optionalHints) return {};
+    let value = '';
+    const method = ex.method === 'HEAD' ? 'GET' : ex.method;
+    const op = svc.openapi?.match(method, ex.path);
+    for (const f of op?.schema ? optionalInSchema(op.schema, op.doc) : svc.store.optional(method, scrub.text(ex.path))) {
+      if (value.length + f.length > 1500) break;
+      value += (value && ',') + f;
+    }
+    return value ? { 'x-understub-optional': value } : {};
+  };
+
   /** A recording if there is one, otherwise data generated from the spec or the learned shape. */
-  const mock = (svc: Service, ex: Exchange): (Reply & { source: string }) | undefined => {
+  const invent = (svc: Service, ex: Exchange): Answer | undefined => {
     const method = ex.method === 'HEAD' ? 'GET' : ex.method;
     const rec = svc.store.find(ex.key);
     if (rec) {
@@ -267,7 +306,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         source: 'recording',
         status: rec.status,
         headers: { ...rec.headers, 'x-understub-recorded-at': rec.recordedAt },
-        body: rec.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(rec.body)),
+        body: rec.body,
       };
     }
 
@@ -275,11 +314,11 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     const params = new URLSearchParams(ex.search);
     const asked = LIMIT_PARAMS.map((p) => params.get(p)).find((v) => v && /^\d+$/.test(v));
     const limit = asked ? Number(asked) : undefined;
-    const reply = (status: number, body: Json | undefined) => ({
+    const reply = (status: number, body: Json | undefined): Answer => ({
       source: 'synthetic',
       status,
-      headers: { 'content-type': 'application/json' } as OutgoingHttpHeaders,
-      body: body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)),
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body,
     });
 
     const op = svc.openapi?.match(method, ex.path);
@@ -305,17 +344,55 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     return undefined;
   };
 
+  /** What to answer while the service is down, including changes made since. */
+  const mock = (svc: Service, ex: Exchange): (Reply & { source: string }) | undefined => {
+    const reads = ex.method === 'GET' || ex.method === 'HEAD';
+    let answer = invent(svc, ex);
+    const extra: OutgoingHttpHeaders = {};
+    if (svc.config.writes === 'remember') {
+      const { memory } = svc;
+      if (reads) {
+        const seen = memory.read(ex.scope, ex.path, ex.search, answer?.body);
+        if (seen.changed) {
+          extra['x-understub-remembered'] = 'true';
+          const json = { 'content-type': 'application/json' };
+          answer = seen.body === null
+            ? { source: 'synthetic', status: 404, headers: json, body: { error: 'Not found' } }
+            : { source: answer?.source ?? 'synthetic', status: answer?.status ?? 200, headers: { ...json, ...answer?.headers }, body: seen.body };
+        }
+      } else if (answer) {
+        const item = () => {
+          const get = describeRequest(svc, scrub, { method: 'GET', path: ex.path, search: '', body: Buffer.alloc(0), header: () => undefined });
+          return invent(svc, get)?.body;
+        };
+        answer = { ...answer, body: memory.write(ex.scope, ex.method, ex.path, ex.json, answer.body, item) };
+      }
+    }
+    return answer && {
+      ...answer,
+      headers: { ...answer.headers, ...extra, ...hints(svc, ex) },
+      body: answer.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(answer.body)),
+    };
+  };
+
   const status = () => ({
-    services: services.map(({ config: c, breaker, store, openapi }) => ({
-      name: c.name,
-      prefix: c.prefix || '/',
-      mode: c.mode,
-      serving: c.mode === 'mock' || (c.mode === 'auto' && breaker.open) ? 'mock' : 'live',
-      lastError: breaker.lastError ?? null,
-      ...store.counts,
-      openapiOperations: openapi?.operations ?? 0,
+    services: services.map((svc) => ({
+      name: svc.config.name,
+      prefix: svc.config.prefix || '/',
+      target: svc.config.target ? svc.config.target.origin : null,
+      mode: svc.mode,
+      configuredMode: svc.config.mode,
+      serving: svc.mode === 'mock' || (svc.mode === 'auto' && svc.breaker.open) ? 'mock' : 'live',
+      lastError: svc.breaker.lastError ?? null,
+      ...svc.store.counts,
+      openapiOperations: svc.openapi?.operations ?? 0,
+      remembered: svc.memory.size,
     })),
+    outages: outages.entries.slice(-20).reverse(),
+    changes: changes.entries.slice(-50).reverse(),
   });
+
+  const admin = createAdmin({ config, services, status, setMode, log });
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? '/';
@@ -334,7 +411,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         body: Buffer.alloc(0),
       });
     }
-    if (fullPath === '/__understub/status') return sendJson(req, res, 200, status());
+    if (/^\/__understub(\/|$)/.test(fullPath)) return admin(req, res, fullPath, sendJson);
 
     const svc = services.find((s) => fullPath === s.config.prefix || fullPath.startsWith(`${s.config.prefix}/`));
     if (!svc) {
@@ -345,15 +422,12 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
 
     const method = req.method ?? 'GET';
     const path = fullPath.slice(svc.config.prefix.length) || '/';
-    const query = scrub.query(search);
-    const json = body.length && isJson(req.headers['content-type']) ? parseJson(body) : undefined;
-    // Secrets are removed before hashing, so rotating tokens still match a recording.
-    const bodyKey = json === undefined ? body : canonical(scrub.json(json));
-    const vary = svc.config.vary.map((h) => `${h}=${req.headers[h] ?? ''}`).join('\n');
-    const key = sha256(method === 'HEAD' ? 'GET' : method, path, query, bodyKey, vary).slice(0, 24);
-    const ex: Exchange = { method, path, search, query, body, json, key };
-
-    const { mode, name } = svc.config;
+    const ex = describeRequest(svc, scrub, {
+      method, path, search, body,
+      header: (h) => (req.headers[h] === undefined ? undefined : String(req.headers[h])),
+    });
+    const { name } = svc.config;
+    const { mode } = svc;
     const line = `${method} ${svc.config.prefix}${scrub.text(path)}`;
     let failed: Extract<Outcome, { kind: 'failed' }> = {
       kind: 'failed',
@@ -364,12 +438,14 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       if (outcome.kind === 'aborted') return svc.breaker.release();
       if (outcome.kind === 'sent') {
         if (svc.breaker.success()) log(`* ${name} is back; using live responses`);
+        recovered(svc);
         return log(`${line} -> ${outcome.status} live`);
       }
       failed = outcome;
       if (svc.breaker.failure(outcome.reason) && mode === 'auto') log(`* ${name} is down (${outcome.reason}); using mocked responses`);
     }
 
+    if (mode !== 'mock') noteOutage(svc, ex, svc.breaker.lastError ?? failed.reason);
     const m = mode === 'live' ? undefined : mock(svc, ex);
     if (m) {
       log(`${line} -> ${m.status} ${m.source} (${failed.reason})`);
@@ -400,20 +476,11 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     close: () =>
       new Promise((resolve) => {
         for (const s of services) s.store.flush();
+        outages.flush();
+        changes.flush();
         for (const a of Object.values(agents)) a.destroy();
         server.close(() => resolve());
         server.closeAllConnections();
       }),
   };
-}
-
-/** Point redirects and pagination links that lead to the target back through the proxy. */
-function rebase(c: ServiceConfig, header: string, value: string): string {
-  if (!c.target || (header !== 'location' && header !== 'link')) return value;
-  const base = c.target.pathname.replace(/\/+$/, '');
-  const absolute = c.target.origin + base;
-  if (header === 'link') return value.replaceAll(`<${absolute}/`, `<${c.prefix}/`).replaceAll(`<${base}/`, `<${c.prefix}/`);
-  if (value === absolute || value.startsWith(`${absolute}/`)) return c.prefix + value.slice(absolute.length);
-  if (value.startsWith('/') && !value.startsWith('//') && value.startsWith(`${base}/`)) return c.prefix + value.slice(base.length);
-  return value;
 }

@@ -1,0 +1,128 @@
+import { join } from 'node:path';
+import { Breaker } from './breaker.ts';
+import type { Config, Mode, ServiceConfig } from './config.ts';
+import { compareToSchema, type Difference } from './drift.ts';
+import { Journal } from './journal.ts';
+import { Memory } from './memory.ts';
+import { OpenApi } from './openapi.ts';
+import type { Scrubber } from './scrub.ts';
+import { Store } from './store.ts';
+import { canonical, sha256, type Json } from './util.ts';
+
+export const RECORDED_HEADERS = /^(content-type|content-language|link|location|x-(total|page|per-page|pagination).*)$/;
+export const RECORDED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+export interface Outage {
+  service: string;
+  startedAt: string;
+  /** Null while it lasts, or if Understub stopped before it ended. */
+  endedAt: string | null;
+  reason: string;
+  /** Endpoints that were asked for meanwhile, such as "GET /orders/{orderId}". */
+  endpoints: string[];
+}
+
+export interface Change extends Difference {
+  service: string;
+  endpoint: string;
+  source: 'spec' | 'earlier responses';
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export interface Service {
+  config: ServiceConfig;
+  /** Starts as configured, and can be changed on the status page. */
+  mode: Mode;
+  breaker: Breaker;
+  store: Store;
+  memory: Memory;
+  openapi?: OpenApi;
+}
+
+export interface Exchange {
+  method: string;
+  /** Path below the service prefix, always starting with "/". */
+  path: string;
+  /** Raw query including "?", or empty. */
+  search: string;
+  query: string;
+  body: Buffer;
+  json?: Json;
+  key: string;
+  /** Separates tenants or users, as set by `vary`. */
+  scope: string;
+}
+
+export const createServices = (config: Config): Service[] =>
+  config.services
+    .map((c) => ({
+      config: c,
+      mode: c.mode,
+      breaker: new Breaker(c.failuresToOpen, c.retryEveryMs),
+      store: new Store(config.dataDir, c.name, c.paths, config.maxRecordings),
+      memory: new Memory(),
+      openapi: c.openapi ? new OpenApi(c.openapi) : undefined,
+    }))
+    .sort((a, b) => b.config.prefix.length - a.config.prefix.length);
+
+export const outageJournal = (config: Config) => new Journal<Outage>(join(config.dataDir, 'outages.json'));
+export const changeJournal = (config: Config) => new Journal<Change>(join(config.dataDir, 'changes.json'));
+
+export const parseJson = (b: Buffer | string): Json | undefined => {
+  try {
+    return JSON.parse(b.toString());
+  } catch {
+    return undefined;
+  }
+};
+
+export const isJson = (type: string | undefined) => /[/+]json\b/i.test(type ?? '');
+
+export function describeRequest(
+  svc: Service,
+  scrub: Scrubber,
+  r: { method: string; path: string; search: string; body: Buffer; header: (name: string) => string | undefined },
+): Exchange {
+  const query = scrub.query(r.search);
+  const json = r.body.length && isJson(r.header('content-type')) ? parseJson(r.body) : undefined;
+  // Secrets are removed before hashing, so rotating tokens still match a recording.
+  const bodyKey = json === undefined ? r.body : canonical(scrub.json(json));
+  const vary = svc.config.vary.map((h) => `${h}=${r.header(h) ?? ''}`).join('\n');
+  const key = sha256(r.method === 'HEAD' ? 'GET' : r.method, r.path, query, bodyKey, vary).slice(0, 24);
+  return { method: r.method, path: r.path, search: r.search, query, body: r.body, json, key, scope: sha256(vary).slice(0, 12) };
+}
+
+/** Store a successful response and learn from it. Returns how it differs from the spec or from earlier ones. */
+export function record(
+  svc: Service,
+  scrub: Scrubber,
+  ex: Exchange,
+  response: { status: number; headers: Record<string, string>; body: Json | undefined; at?: string },
+): (Difference & { source: Change['source'] })[] {
+  const { status } = response;
+  const body = response.body === undefined ? undefined : scrub.json(response.body);
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(response.headers)) {
+    if (RECORDED_HEADERS.test(k) && v) headers[k] = scrub.text(rebase(svc.config, k, v));
+  }
+  const path = scrub.text(ex.path);
+  const recordedAt = response.at ?? new Date().toISOString();
+  // Seeing the same response again teaches nothing, and would make its fields look more certain.
+  if (!svc.store.save(ex.key, { recordedAt, method: ex.method, path, query: ex.query, status, headers, body })) return [];
+  const learned = svc.store.learn(ex.method, path, status, body).map((d) => ({ ...d, source: 'earlier responses' as const }));
+  const op = body === undefined ? undefined : svc.openapi?.match(ex.method, ex.path);
+  if (!op?.schema || op.status !== status) return learned;
+  return [...compareToSchema(op.schema, body!, op.doc).map((d) => ({ ...d, source: 'spec' as const })), ...learned];
+}
+
+/** Point redirects and pagination links that lead to the target back through the proxy. */
+export function rebase(c: ServiceConfig, header: string, value: string): string {
+  if (!c.target || (header !== 'location' && header !== 'link')) return value;
+  const base = c.target.pathname.replace(/\/+$/, '');
+  const absolute = c.target.origin + base;
+  if (header === 'link') return value.replaceAll(`<${absolute}/`, `<${c.prefix}/`).replaceAll(`<${base}/`, `<${c.prefix}/`);
+  if (value === absolute || value.startsWith(`${absolute}/`)) return c.prefix + value.slice(absolute.length);
+  if (value.startsWith('/') && !value.startsWith('//') && value.startsWith(`${base}/`)) return c.prefix + value.slice(base.length);
+  return value;
+}

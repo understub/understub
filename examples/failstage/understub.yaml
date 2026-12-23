@@ -1,0 +1,6 @@
+port: 4010
+optionalHints: true   # lets Failstage's "partial" failure drop only fields that are really optional
+services:
+  shop:
+    mode: mock        # never depends on staging, so only simulated outages can break a test
+    openapi: ./shop.yaml
