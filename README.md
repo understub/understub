@@ -158,6 +158,8 @@ npm run demo     # a fake unreliable service to experiment with
 
 `npm test`, `npm run typecheck`. The landing page is its own project in `site/` and deploys from `main`. Data lives in `.understub/` as readable JSON.
 
+To release, run `npm version minor --no-git-tag-version`, set the same version in `compose.yaml` and `deploy/kubernetes.yaml`, and merge. GitHub Actions then publishes to npm and `ghcr.io/understub/understub`, and tags the release.
+
 ## License
 
 [MIT](LICENSE)

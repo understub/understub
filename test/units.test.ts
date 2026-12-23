@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConfigError, parseConfig } from '../src/config.ts';
@@ -109,5 +110,12 @@ test('synthetic contact details can never reach a real person', () => {
     assert.match(v.contactEmail, /@example\.(com|net|org)$/);
     assert.match(v.phone, /^\+155555501\d\d$/);
     assert.match(v.host, /\.example\.com$/);
+  }
+});
+
+test('the deployment files use the version that is being released', () => {
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+  for (const file of ['compose.yaml', 'deploy/kubernetes.yaml']) {
+    assert.ok(readFileSync(file, 'utf8').includes(`ghcr.io/understub/understub:${version}\n`), `${file} should use ${version}`);
   }
 });

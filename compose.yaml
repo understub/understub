@@ -2,7 +2,7 @@
 #   token: ${UNDERSTUB_TOKEN}
 services:
   understub:
-    build: .
+    image: ghcr.io/understub/understub:0.2.0
     restart: unless-stopped
     ports:
       # Local only. Put it on your internal network, or behind a proxy with HTTPS, to share it.
