@@ -52,7 +52,7 @@ const css=':host{all:initial;color-scheme:light dark;--card:light-dark(#fff,#2b0
 +'.r{display:flex;gap:10px;align-items:baseline}.r code{flex:1;font:13px ui-monospace,monospace;overflow-wrap:anywhere}'
 +'.t{flex:none;font-size:13px;font-weight:600;padding:0 8px;border-radius:9px;border:1px solid var(--line)}.t.mock{background:var(--mock);color:#2b0912;border-color:transparent}'
 +'#again{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:8px 8px 8px 12px;border-radius:10px;background:var(--mock);color:#2b0912}#again button{background:#2b0912;color:#fff;border-radius:8px;min-height:36px;padding:4px 12px}'
-+'#bad{color:light-dark(#b3122c,#ff9d94);font-weight:600}footer{border-top:1px solid var(--line);padding:10px 16px}a{color:inherit;font-weight:600}'
++'#bad{color:light-dark(#b3122c,#ff9d94);font-weight:600}footer{border-top:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px}a{color:inherit;font-weight:600}'
 +'@media(prefers-reduced-motion:reduce){#fab{transition:none}}';
 const FACE='<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#b3122c"/><rect x="4" y="4" width="24" height="16" rx="5" fill="#2b0912"/><circle cx="11" cy="10" r="2.200" fill="#ffe9ae"/><circle cx="21" cy="10" r="2.200" fill="#ffe9ae"/><path d="M12 14.400q4 3.400 8 0" fill="none" stroke="#ffe9ae" stroke-width="2" stroke-linecap="round"/><path d="M16 24.500L8.500 20.500v8zM16 24.500l7.500-4v8z" fill="#fff"/></svg>';
 
@@ -69,8 +69,9 @@ fab.setAttribute('aria-controls','box');
 const title=el('strong',{});
 const inner=el('div',{id:'in'});
 const link=el('a',{href:base,target:'_blank',rel:'noopener',textContent:'Open the status page'});
+const more=el('a',{href:'https://understub.com',target:'_blank',rel:'noopener noreferrer',textContent:'What is this?'});
 const box=el('section',{id:'box',hidden:true},
-  el('header',{},title,el('button',{id:'x',type:'button',ariaLabel:'Close',textContent:'×',onclick:()=>toggle(false)})),inner,el('footer',{},link));
+  el('header',{},title,el('button',{id:'x',type:'button',ariaLabel:'Close',textContent:'×',onclick:()=>toggle(false)})),inner,el('footer',{},link,more));
 box.setAttribute('role','dialog');box.setAttribute('aria-label','Understub');
 const wrap=el('div',{id:'root',className:left?'left':'',hidden:true},box,fab);
 root.append(wrap);

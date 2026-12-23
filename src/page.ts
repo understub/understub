@@ -17,6 +17,7 @@ button{font:600 15px system-ui,sans-serif;min-height:44px;padding:6px 16px;borde
 .modes button[aria-pressed=true]{background:var(--red);color:#fff}button:disabled{opacity:.45;cursor:not-allowed}
 button:focus-visible,input:focus-visible{outline:3px solid var(--red);outline-offset:2px}
 .link{text-decoration:underline;padding:6px 0;min-height:32px;font-size:14px}
+footer{margin:36px 0 28px;padding-top:18px;border-top:1px solid var(--line)}footer p{margin:0 0 8px;max-width:68ch}footer nav{display:flex;flex-wrap:wrap;gap:0 22px}footer a{color:inherit;font-weight:600;padding:8px 0;text-underline-offset:3px}a:focus-visible{outline:3px solid var(--red);outline-offset:2px}
 ul{list-style:none;margin:0;padding:0}li{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li b{font-weight:600}
 form{display:none;gap:8px;flex-wrap:wrap;margin-top:16px;align-items:end}form.on{display:flex}input{font:16px system-ui;min-height:44px;padding:6px 10px;border:1px solid var(--soft);border-radius:8px;background:var(--card);color:inherit}form button{background:var(--red);color:#fff;border-radius:8px}
 #err{color:light-dark(#b3122c,#ff9d94);font-weight:600;margin-top:12px}
@@ -29,7 +30,11 @@ form{display:none;gap:8px;flex-wrap:wrap;margin-top:16px;align-items:end}form.on
 <section id="services" aria-label="Services"></section>
 <h2>API changes</h2><ul id="changes"></ul>
 <h2>Recent outages</h2><ul id="outages"></ul>
-<p class="soft" style="margin:28px 0">Mode changes last until Understub restarts.</p>
+<p class="soft" style="margin:28px 0 0">Mode changes last until Understub restarts.</p>
+<footer>
+<p><b>What is this?</b> Understub sits between your app and the services it calls. When one goes down or isn’t built yet, it answers with recorded or made-up data, and marks every such response.</p>
+<nav aria-label="About Understub"><a href="https://understub.com" target="_blank" rel="noopener noreferrer">understub.com</a><a href="https://github.com/understub/understub#readme" target="_blank" rel="noopener noreferrer">Documentation</a><a href="https://github.com/understub/understub/issues" target="_blank" rel="noopener noreferrer">Report a problem</a></nav>
+</footer>
 </main>
 <script>{
 const $=i=>document.getElementById(i);
@@ -51,7 +56,7 @@ const draw=d=>{
   $('auth').className=d.needsToken&&!d.canControl?'on':'';
   const active=document.activeElement?.id;
   $('services').replaceChildren(...d.services.map(s=>{
-    const facts=[s.recordings+' recordings',s.endpoints+' endpoints learned'];
+    const facts=[s.recordings+(s.recordings===1?' recording':' recordings'),s.endpoints+(s.endpoints===1?' endpoint':' endpoints')+' learned'];
     if(s.openapiOperations)facts.push(s.openapiOperations+' from OpenAPI');
     const why=s.serving==='mock'?(s.mode==='mock'?'Mocked because it is set to Mock.':'Mocked because the service is down: '+(s.lastError||'unknown reason')+'.'):s.lastError?'Last problem: '+s.lastError+'.':'';
     const info=el('div',{},
