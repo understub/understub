@@ -1,0 +1,19 @@
+{
+  "command": ["npx", "playwright", "test"],
+  "timeout": 60,
+  "scenarios": [
+    {
+      "name": "Reviews down",
+      "targets": ["GET http://localhost:4010/shop/products/:id/reviews"],
+      "fault": "down",
+      "mustPass": true,
+      "pages": { "/products/:id": "degraded" }
+    },
+    {
+      "name": "Product without its optional fields",
+      "targets": ["GET http://localhost:4010/shop/products/:id"],
+      "fault": "partial",
+      "mustPass": true
+    }
+  ]
+}

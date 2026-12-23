@@ -33,3 +33,21 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node dist/cli.js --help
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build --tag understub .
+      - name: Start it and ask for mocked data
+        run: |
+          mkdir config && cp demo/invoices.yaml config/
+          echo 'services: { billing: { mode: mock, openapi: ./invoices.yaml } }' > config/understub.yaml
+          docker run --detach --name understub --volume "$PWD/config:/config:ro" --publish 4010:4010 understub
+          if ! curl --silent --fail --retry 20 --retry-delay 1 --retry-all-errors http://localhost:4010/billing/invoices; then
+            docker logs understub
+            exit 1
+          fi

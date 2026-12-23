@@ -1,0 +1,11 @@
+{
+  "name": "understub-failstage-example",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "playwright test", "outages": "failstage run" },
+  "devDependencies": {
+    "@failstage/playwright": "^0.2.0",
+    "@playwright/test": "^1.66.0",
+    "understub": "^0.2.0"
+  }
+}

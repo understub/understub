@@ -6,6 +6,8 @@ export type JsonObject = { [key: string]: Json };
 export const isObject = (v: unknown): v is Record<string, any> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+export const isJsonObject = (v: Json | undefined): v is JsonObject => isObject(v);
+
 export const sha256 = (...parts: (string | Buffer)[]): string => {
   const h = createHash('sha256');
   for (const p of parts) h.update(p).update('\0');

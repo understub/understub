@@ -24,7 +24,7 @@ interface At {
   refs: string[];
 }
 
-const ID_KEYS = ['id', '_id', 'uuid'];
+export const ID_KEYS = ['id', '_id', 'uuid'];
 // Endless "next page" values would trap clients that fetch every page.
 const HAS_MORE = /^has_?(more|next(_?page)?)$/i;
 const NEXT_PAGE = /^next(_?(page|cursor|token|url|link|page_?token))?$/i;
@@ -85,7 +85,7 @@ export function resolveSchema(schema: Schema, doc: unknown, refs: string[] = [],
   return { schema, refs };
 }
 
-const typeOf = (s: Schema): string | undefined => {
+export const typeOf = (s: Schema): string | undefined => {
   const t = Array.isArray(s.type) ? (s.type.find((x: string) => x !== 'null') ?? 'null') : s.type;
   if (t) return t;
   if (s.properties || s.additionalProperties) return 'object';
@@ -232,7 +232,7 @@ function genNumber(s: Schema, at: At, integer: boolean): number {
 }
 
 /** Change the variable part of an ID, keeping its style: ORD-1042 -> ORD-7318. */
-function morphId(example: string, seed: number): string {
+export function morphId(example: string, seed: number): string {
   if (!/\d/.test(example)) return example;
   const cut = Math.max(example.lastIndexOf('-'), example.lastIndexOf('_')) + 1;
   const tail = [...example.slice(cut)].map((c, i) => {

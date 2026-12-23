@@ -1,20 +1,39 @@
 #!/usr/bin/env node
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ConfigError, loadConfig } from './config.ts';
+import { ConfigError, loadConfig, type Config } from './config.ts';
+import { direct, fetchEndpoints, findUncovered, patternsNeeded, scenariosFrom, throughUnderstub, writeScenarios } from './failstage.ts';
 import { createUnderstub } from './proxy.ts';
+import { changeJournal, createServices, outageJournal } from './recorder.ts';
+import { createScrubber } from './scrub.ts';
+import { importHar, pull, type Tally } from './share.ts';
 
 const HELP = `understub: a stand-in for flaky or unfinished APIs
 
   understub init                 create understub.yaml
-  understub start [options]      run the proxy
+  understub start                run the proxy; its status page is at /__understub
+  understub import <file.har>    learn from a browser session saved as a HAR file
+  understub pull <url>           copy recordings from another Understub
+  understub changes              list how live APIs changed (--fail: exit with 1 if any did)
+
+  understub failstage scenarios  turn real outages into scenarios in failstage.json
+  understub failstage coverage   list endpoints that pages use but nothing can stand in for
 
   -c, --config <file>   config file (default: understub.yaml)
   -p, --port <port>     override the port
       --host <host>     override the host (use 0.0.0.0 in a container)
+      --token <token>   for pull (default: UNDERSTUB_TOKEN, or the config's token)
+      --url <origin>    for failstage: where pages reach Understub (default: http://localhost:<port>)
+      --direct          for failstage: pages call the services themselves
+      --out <file>      for failstage scenarios (default: failstage.json)
+
+Failstage coverage reads FAILSTAGE_URL and FAILSTAGE_TOKEN.
 `;
 
 const SAMPLE = `# Point your app at http://localhost:4010/<service name> instead of the real service.
+# Status page: http://localhost:4010/__understub
 port: 4010
 
 services:
@@ -24,6 +43,7 @@ services:
     timeout: 3s
     # failures: 3         # failures in a row before the service counts as down
     # retryEvery: 10s     # how often to test whether it is back
+    # writes: remember    # remember: mocked writes show up in later reads | fake
     # vary: [x-tenant-id] # headers that change the response
     # paths: ["/users/{username}"] # IDs that do not look like IDs
 
@@ -31,21 +51,56 @@ services:
   #   mode: mock
   #   openapi: ./specs/invoices.yaml
 
+# token: \${UNDERSTUB_TOKEN}  # needed to switch modes or share recordings from other machines
 # cors: [https://app.staging.example.com]  # browser origins besides localhost
 # redact: [iban]          # extra fields to remove from recordings
+# optionalHints: true     # tell Failstage which fields are really optional
 `;
 
-function main() {
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/** Two processes writing the same recordings would undo each other's work. */
+function lock(config: Config): void {
+  const file = join(config.dataDir, '.lock');
+  mkdirSync(config.dataDir, { recursive: true });
+  if (existsSync(file)) {
+    const [pid, host] = readFileSync(file, 'utf8').split(' ');
+    if (host === hostname() && Number(pid) !== process.pid && isRunning(Number(pid))) {
+      throw new ConfigError(`another understub (process ${pid}) is using ${config.dataDir}; stop it first`);
+    }
+  }
+  writeFileSync(file, `${process.pid} ${hostname()}`);
+  process.once('exit', () => rmSync(file, { force: true }));
+}
+
+const report = (t: Tally, verb: string) => {
+  console.log(`${verb} ${t.recordings} response(s); ${t.endpoints} new or better known endpoint(s).`);
+  for (const [why, n] of Object.entries(t.skipped)) console.log(`  skipped ${n}: ${why}`);
+};
+
+async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       config: { type: 'string', short: 'c', default: 'understub.yaml' },
       port: { type: 'string', short: 'p' },
       host: { type: 'string' },
+      token: { type: 'string' },
+      url: { type: 'string' },
+      direct: { type: 'boolean', default: false },
+      out: { type: 'string', default: 'failstage.json' },
+      fail: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h' },
     },
   });
-  const command = positionals[0];
+  const [command, argument] = positionals;
   if (values.help || !command) return void console.log(HELP);
 
   if (command === 'init') {
@@ -53,7 +108,7 @@ function main() {
     writeFileSync(values.config, SAMPLE);
     return void console.log(`Created ${values.config}. Edit it, then run "understub start".`);
   }
-  if (command !== 'start') throw new ConfigError(`unknown command "${command}"\n\n${HELP}`);
+  if (!['start', 'import', 'pull', 'changes', 'failstage'].includes(command)) throw new ConfigError(`unknown command "${command}"\n\n${HELP}`);
 
   const config = loadConfig(values.config);
   if (values.host) config.host = values.host;
@@ -61,6 +116,64 @@ function main() {
     config.port = Number(values.port);
     if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) throw new ConfigError(`invalid port "${values.port}"`);
   }
+
+  if (command === 'import' || command === 'pull') {
+    if (!argument) throw new ConfigError(command === 'import' ? 'give the HAR file to import' : 'give the address of the other Understub');
+    lock(config);
+    const services = createServices(config);
+    const scrub = createScrubber(config.redact);
+    if (command === 'import') report(importHar(readFileSync(argument, 'utf8'), config, services, scrub), 'Imported');
+    else {
+      if (!URL.canParse(argument)) throw new ConfigError(`"${argument}" is not a web address`);
+      const token = values.token ?? process.env.UNDERSTUB_TOKEN ?? config.token;
+      const { protocol, hostname: host } = new URL(argument);
+      if (token && protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(host)) {
+        console.warn('Warning: the token is sent unencrypted, because the address starts with http://.');
+      }
+      report(await pull(argument, token, services, scrub), 'Copied');
+    }
+    for (const s of services) s.store.flush();
+    return;
+  }
+
+  if (command === 'changes') {
+    const { entries } = changeJournal(config);
+    for (const c of entries) console.log(`${c.lastSeen.slice(0, 16).replace('T', ' ')}  ${c.service}  ${c.endpoint}\n  ${c.message}`);
+    if (!entries.length) console.log('No changes seen.');
+    if (values.fail && entries.some((c) => c.kind !== 'new')) process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'failstage') {
+    const services = createServices(config);
+    const origin = new URL(values.url ?? `http://localhost:${config.port}`).origin;
+    if (argument === 'scenarios') {
+      const address = values.direct ? direct : throughUnderstub(origin);
+      const scenarios = scenariosFrom(outageJournal(config).entries, services, address);
+      if (!scenarios.length) return void console.log('No outages recorded yet, so there is nothing to turn into a scenario.');
+      const { added, updated } = writeScenarios(values.out, scenarios);
+      console.log(`${values.out}: added ${added} scenario(s), extended ${updated}.`);
+      for (const s of scenarios) console.log(`  ${s.name} (${s.targets.length} endpoint(s))`);
+      const patterns = patternsNeeded(services, address);
+      if (patterns.length) console.log(`\nFailstage does not recognise some of your IDs. Add this to its script tag:\n  data-routes="${patterns.join(',')}"`);
+      return;
+    }
+    if (argument === 'coverage') {
+      const { FAILSTAGE_URL: server, FAILSTAGE_TOKEN: token } = process.env;
+      if (!server || !token) throw new ConfigError('set FAILSTAGE_URL and FAILSTAGE_TOKEN');
+      const { covered, uncovered } = findUncovered(await fetchEndpoints(server, token), services, origin);
+      console.log(`Understub can stand in for ${covered} of the ${covered + uncovered.length} endpoints that pages use.`);
+      for (const u of uncovered) {
+        console.log(`\n  ${u.endpoint}\n    affects up to ${u.score} of 100 page visits; used by ${u.pages.slice(0, 5).join(', ')}`);
+        console.log(`    ${u.service ? `not recorded yet for "${u.service}"` : 'not one of the configured services'}`);
+      }
+      if (values.fail && uncovered.length) process.exitCode = 1;
+      return;
+    }
+    throw new ConfigError('use "failstage scenarios" or "failstage coverage"');
+  }
+
+  lock(config);
   const app = createUnderstub(config);
   app.server.on('error', (e) => {
     console.error(`understub: ${e.message}`);
@@ -70,14 +183,17 @@ function main() {
     const a = app.server.address() as { port: number };
     console.log(`understub listening on http://${config.host}:${a.port}`);
     for (const s of config.services) console.log(`  ${s.prefix || '/'} -> ${s.target?.href ?? '(no target)'} [${s.mode}]`);
+    console.log(`  status page: http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${a.port}/__understub`);
+    if (!config.token && !/^(localhost|127\.|::1)/.test(config.host)) {
+      console.log('  no "token" in the config, so modes cannot be switched and recordings cannot be shared');
+    }
   });
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void app.close().then(() => process.exit(0)));
 }
 
-try {
-  main();
-} catch (e) {
+main().catch((e: unknown) => {
   const known = e instanceof ConfigError || String((e as any)?.code).startsWith('ERR_PARSE_ARGS');
-  console.error(known ? `understub: ${(e as Error).message}` : e);
+  const err = e as Error & { cause?: Error };
+  console.error(`understub: ${known || !process.env.DEBUG ? err.message + (err.cause?.message ? ` (${err.cause.message})` : '') : err.stack}`);
   process.exit(1);
-}
+});

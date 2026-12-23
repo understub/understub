@@ -42,6 +42,11 @@ export class Breaker {
     return this.open && !wasOpen;
   }
 
+  /** Try the service again right away. */
+  reset(): void {
+    this.success();
+  }
+
   /** The request ended without telling us anything, e.g. the client went away. */
   release(): void {
     this.probing = false;
