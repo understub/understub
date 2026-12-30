@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Understub</title>
+<title>Understub · Record and replay APIs for development and staging</title>
 <meta name="claude:search" content="Landing page for Understub, a developer tool that stands in for flaky or unfinished APIs. Visitors take a simulated service down and see recorded or synthetic responses take over. Illustrated as a theatre stage with crimson curtains, a spotlight and two server characters. Also: API mock proxy, record and replay, product website.">
 <meta name="description" content="Understub sits between your app and its APIs, learns their responses, and takes over when one goes down or isn't built yet.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23b3122c'/%3E%3Crect x='4' y='4' width='24' height='16' rx='5' fill='%232b0912'/%3E%3Ccircle cx='11' cy='10' r='2.2' fill='%23ffe9ae'/%3E%3Ccircle cx='21' cy='10' r='2.2' fill='%23ffe9ae'/%3E%3Cpath d='M12 14.4q4 3.4 8 0' fill='none' stroke='%23ffe9ae' stroke-width='2' stroke-linecap='round'/%3E%3Cpath d='M16 24.5L8.5 20.5v8zM16 24.5l7.500-4v8z' fill='%23ffffff' stroke='%23ffffff' stroke-width='1.500' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -23,8 +23,27 @@ h1{font-size:clamp(32px,5.4vw,52px)}h2{font-size:clamp(28px,4vw,42px);max-width:
 h3{font-size:20px;line-height:1.25;margin:0 0 6px}p{margin:0;max-width:62ch}
 a{color:inherit;text-underline-offset:4px}
 code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px}code{overflow-wrap:anywhere}
-pre{margin:0;padding:20px;overflow-x:auto;background:var(--deep);color:#ffe4dd;border-radius:10px;line-height:1.6}
-:focus-visible{outline:3px solid var(--lamp);outline-offset:3px}
+pre{margin:0;padding:20px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--deep);color:#ffe4dd;border-radius:10px;line-height:1.6}
+:focus-visible{outline:3px solid var(--pop);outline-offset:3px}
+.red :focus-visible,.desk :focus-visible,.command :focus-visible,footer :focus-visible{outline-color:var(--lamp)}
+.start,.command,#copy{display:flex;align-items:center}
+.start{justify-content:center;flex-wrap:wrap;gap:12px 22px;margin-top:20px;font-weight:700}
+.command{padding:4px 4px 4px 16px;gap:16px;background:var(--deep);color:#fff;border-radius:12px}
+.command code:before{content:"$ ";color:var(--lamp);user-select:none}
+#copy{border:0;gap:6px;justify-content:center;min-height:44px;width:94px;padding:8px;background:var(--lamp);color:var(--deep)}
+#copy:hover{background:#fff}
+#why{color:var(--lamp);margin-top:14px;min-height:3.1em;font-size:16px}
+#privacy .two{align-items:center}
+#privacy p+p{margin-top:14px}
+#privacy a{font-weight:700;color:var(--pop)}
+#privacy figcaption{font-family:ui-monospace,monospace;font-size:14px}
+@media(max-width:980px){nav a.x{display:none}.two,.set{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:680px){
+  main #stage{height:clamp(195px,55vw,300px)}
+  .lead .start{margin-top:16px}
+  .command{gap:10px;padding-left:12px}
+  .band pre,#out{padding:14px;font-size:clamp(11px,3.35vw,14px)}
+}
 
 .logo{display:inline-flex;align-items:center;gap:10px}.logo svg{width:34px;height:34px;flex:none}
 .desk{--g:max(5vw,16px,calc(50vw - 620px))}
@@ -33,7 +52,7 @@ nav b{font:400 21px "Alfa Slab One",Rockwell,serif;margin-right:auto;color:var(-
 nav a{display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none}nav a:hover{text-decoration:underline}
 .lead{padding:clamp(14px,3vw,36px) max(5vw,16px) clamp(20px,3vw,36px);text-align:center}
 .lead h1{max-width:22ch;margin-inline:auto}.lead p{margin:14px auto 0;font-size:18px;max-width:54ch}
-#stage{--g:max(5vw,16px,calc(50vw - 620px));display:block;width:calc(100% - 2*var(--g));margin-inline:var(--g);border-radius:28px 28px 0 0;height:clamp(270px,max(39.2vw,44vh),640px);background:var(--deep)}
+#stage{--g:max(5vw,16px,calc(50vw - 620px));display:block;width:calc(100% - 2*var(--g));margin-inline:var(--g);border-radius:28px 28px 0 0;height:clamp(270px,35.3vw,486px);background:var(--deep)}
 #stage .actor{transition:transform .7s cubic-bezier(.3,.9,.3,1.1)}
 #stage .dead{opacity:0}#stage .down .dead{opacity:1}#stage .down .alive{opacity:0}
 
@@ -61,14 +80,17 @@ button{font:600 16px Figtree,system-ui,sans-serif;min-height:46px;border-radius:
 .rule{border-top:2px solid var(--line)}
 footer{background:var(--red);color:#fff;padding:28px max(5vw,16px);display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center}
 footer b{font:400 21px "Alfa Slab One",Rockwell,serif}footer p{margin-right:auto}footer a{font-weight:600;padding-block:10px}
-@media(max-width:680px){.desk>div,.two,.limits,.set{grid-template-columns:minmax(0,1fr)}.cast li{grid-template-columns:minmax(0,1fr)}.cast code{text-align:left}nav a.x{display:none}.lead p{font-size:17px}}
+@media(max-width:680px){.desk>div,.limits,.cast li{grid-template-columns:minmax(0,1fr)}.cast code{text-align:left}.lead p{font-size:17px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}#stage .actor{transition:none}}
 </style></head><body>
 
 <header class="top">
-<nav aria-label="Main"><b class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#b3122c"/><rect x="4" y="4" width="24" height="16" rx="5" fill="#2b0912"/><circle cx="11" cy="10" r="2.2" fill="#ffe9ae"/><circle cx="21" cy="10" r="2.2" fill="#ffe9ae"/><path d="M12 14.4q4 3.4 8 0" fill="none" stroke="#ffe9ae" stroke-width="2" stroke-linecap="round"/><path d="M16 24.5L8.5 20.5v8zM16 24.5l7.500-4v8z" fill="#fff" stroke="#fff" stroke-width="1.500" stroke-linejoin="round"/></svg>Understub</b><a class="x" href="#answers">How it works</a><a class="x" href="#unfinished">Unfinished APIs</a><a class="x" href="#team">For teams</a><a class="x" href="#setup">Setup</a><a href="https://github.com/understub/understub">GitHub</a></nav>
+<nav aria-label="Main"><b class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#b3122c"/><rect x="4" y="4" width="24" height="16" rx="5" fill="#2b0912"/><circle cx="11" cy="10" r="2.2" fill="#ffe9ae"/><circle cx="21" cy="10" r="2.2" fill="#ffe9ae"/><path d="M12 14.4q4 3.4 8 0" fill="none" stroke="#ffe9ae" stroke-width="2" stroke-linecap="round"/><path d="M16 24.5L8.5 20.5v8zM16 24.5l7.500-4v8z" fill="#fff" stroke="#fff" stroke-width="1.500" stroke-linejoin="round"/></svg>Understub</b><a class="x" href="#answers">How it works</a><a class="x" href="#unfinished">Unfinished APIs</a><a class="x" href="#privacy">Privacy</a><a class="x" href="#team">For teams</a><a class="x" href="#setup">Setup</a><a href="https://github.com/understub/understub">GitHub</a></nav>
 <div class="lead"><h1>When an API goes down, Understub goes on</h1>
-<p>It sits between your app and the services it calls, learns their responses, and stands in when one fails or isn’t built yet.</p><a class="cta" href="https://github.com/understub/understub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a></div>
+<p>Understub records API responses in development and staging. When a service fails, it replays a match or generates data from what it learned.</p>
+<div class="start">
+<div class="command"><code id="init">npx understub init</code><button id="copy" aria-label="Copy npx understub init"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M10 3V2H2v8h1"/></svg><span aria-live="polite">Copy</span></button></div>
+<a href="#setup">Setup guide ↓</a></div></div>
 </header>
 
 <main>
@@ -91,30 +113,30 @@ footer b{font:400 21px "Alfa Slab One",Rockwell,serif}footer p{margin-right:auto
 </svg>
 
 <section class="desk" aria-label="Outage simulation"><div>
-<div><button id="power"></button><div id="reqs"></div><p class="note">A simulation with sample orders, running in this page.</p></div>
-<pre id="out" aria-live="polite"></pre>
+<div><button id="power"></button><div id="reqs"></div><p class="note">Try a request, restore the service, then take it down again. This demo uses sample orders in your browser.</p></div>
+<div aria-live="polite" aria-atomic="true"><pre id="out"></pre><p id="why"></p></div>
 </div></section>
 
 <section class="band" id="answers"><h2>Who answers a request</h2>
 <p style="margin-top:14px">Understub goes down this list and stops at the first one that can answer.</p>
 <ol class="cast">
-<li><h3>The real service</h3><p>Always first while it’s healthy. Successful JSON responses are recorded, and their shape is learned.</p><code>live</code></li>
-<li><h3>The last good response</h3><p>The same method, path, query and body, replayed from the recording.</p><code>recording</code></li>
+<li><h3>The real service</h3><p>In Auto mode, healthy services answer directly. Understub can record successful JSON responses and learn their structure.</p><code>live</code></li>
+<li><h3>The last good response</h3><p>Understub looks for the same method, path, query, body and any headers you chose with <code>vary</code>.</p><code>recording</code></li>
 <li><h3>A convincing stand-in</h3><p>Data generated from your OpenAPI spec or the learned shape. Ask twice and you get the same answer.</p><code>synthetic</code></li>
 <li><h3>An honest error</h3><p>If nothing is known about the endpoint, you’re told so. It doesn’t guess.</p><code>none</code></li>
 </ol>
-<p>Each label is sent in the <code>x-understub-source</code> header, so you can always tell what you’re looking at. When the service recovers, live responses return by themselves.</p></section>
+<p>Check <code>x-understub-source</code> for who answered and <code>x-understub-match</code> for why. The in-app widget shows both. When the service recovers, Auto mode returns to live responses.</p></section>
 
 <section class="band red" id="unfinished"><h2>Build the frontend before the backend exists</h2>
-<p>Give Understub an OpenAPI file and it serves every JSON endpoint in it. Lists and detail pages that share a schema agree with each other, and a create request returns the values you sent.</p>
+<p>Give Understub an OpenAPI file to generate sample JSON. An invoice detail request can use the ID from the URL, and a create request can echo fields in the response schema.</p>
 <div class="two">
 <figure><figcaption>The spec you agreed on</figcaption><pre>Invoice:
   type: object
   properties:
-    id:       { type: string, format: uuid }
-    status:   { enum: [draft, sent, paid] }
-    amount:   { type: number }
-    email:    { type: string, format: email }
+    id: { type: string, format: uuid }
+    status: { enum: [draft, sent, paid] }
+    amount: { type: number }
+    email: { type: string, format: email }
     issuedAt: { type: string, format: date }</pre></figure>
 <figure><figcaption>The kind of response your frontend gets</figcaption><pre>{
   "id": "fd5cc021-192f-4d30-bc8f-16e2931980f2",
@@ -126,42 +148,52 @@ footer b{font:400 21px "Alfa Slab One",Rockwell,serif}footer p{margin-right:auto
 
 </pre></figure></div></section>
 
-<section class="band"><h2>What it won’t hide from you</h2>
+<section class="band" id="privacy"><h2>Choose what Understub remembers</h2>
+<div class="two">
+<div>
+<h3>Keep sign-in requests out of recordings</h3>
+<p>With <code>passthrough</code>, requests to <code>/auth</code> and <code>/session</code> go to the live service. Understub skips recording and replay, and refuses these requests in forced Mock mode.</p>
+<p>Recordings are shared by default. With <code>strictVary</code>, other requests must include both IDs in this example. Each user gets their own recordings, and shared examples are disabled. Have your gateway authenticate users and set those headers.</p>
+<p><a href="https://github.com/understub/understub#privacy-controls-for-shared-staging">Read the staging guide →</a></p>
+</div>
+<figure><figcaption>understub.yaml · shared staging</figcaption><pre>allowLocalOrigins: false
+services:
+  orders:
+    target: https://orders.example.com
+    passthrough: [/auth, /session]
+    vary: [x-tenant-id, x-user-id]
+    strictVary: true
+    maxAge: 7d
+    writes: reject</pre></figure>
+</div>
 <div class="limits">
-<div><h3>Real bugs stay visible</h3><p>Only connection errors, timeouts and 502, 503 or 504 bring on the stand-in. A 404 or a 500 reaches your app unchanged.</p></div>
-<div><h3>Mocked writes never reach the service</h3><p>A new order shows up in your lists while the service is mocked, then disappears when live data is back.</p></div>
-<div><h3>Secrets are kept out of recordings</h3><p>Request headers, request bodies and set-cookie headers are never stored. Token-like fields are redacted on a best-effort basis, and you can add your own.</p></div>
-<div><h3>It’s for development and staging</h3><p>Understub handles REST and JSON, and its responses aren’t behind a login. Run it on a laptop or an internal network, not in production.</p></div>
+<div><h3>Set a replay window</h3><p>Here, recordings over seven days old stop matching. They stay in storage. Preview what you can remove with <code>npx understub purge orders</code>, then follow the <a href="https://github.com/understub/understub#remove-stored-data">cleanup guide</a>.</p></div>
+<div><h3>Review what gets saved</h3><p>Recordings omit request bodies, request headers and <code>Set-Cookie</code>. Responses and remembered writes can still contain personal data. Redaction is best effort. Add sensitive field names under <code>redact</code>.</p></div>
+<div><h3>Decide how writes fail</h3><p>By default, mocked changes can appear in later reads until live data returns. Set <code>writes: reject</code> to prevent simulated success. A timed-out write may have reached the service, so check before retrying.</p></div>
+<div><h3>Keep real errors visible</h3><p>In Auto mode, connection failures, timeouts and HTTP 502, 503 or 504 trigger fallback. A 404 or 500 still reaches your app.</p></div>
 </div></section>
 
 <section class="band red" id="team"><h2>Keep the whole team working</h2>
 <div class="limits">
-<div><h3>See what’s real</h3><p>A status page shows which services are mocked and why. Switch any of them between live and mock with one click.</p></div>
-<div><h3>Fill it in minutes</h3><p>Import a saved browser session, or copy the recordings from a colleague’s Understub or the one on staging.</p></div>
+<div><h3>Share state with Postgres</h3><p>Run multiple instances against one database. They share recordings, outages, mode changes and remembered writes. Import a HAR file or pull recordings over HTTPS to get started.</p></div>
+<div><h3>Control who can make changes</h3><p>Set an admin token to protect detailed status, mode switches and exports. The proxy itself has no login. Keep it on a trusted network for development and staging.</p></div>
 <div><h3>Hear about API changes</h3><p>When a field disappears or changes type, Understub tells you which endpoint and which field.</p></div>
 <div><h3>Test the outages you’ve had</h3><p>Turn real outages into tests with <a href="https://failstage.com">Failstage</a>, our sister tool that breaks services on purpose to show what your pages do.</p></div>
 </div></section>
 
 <section class="band" id="setup"><div class="set">
-<div><h2>One file, one changed URL</h2><p>List your services, start Understub, and point your app’s base URL at it. Your application code stays the same.</p><p>Set <code>auto</code> for services that exist and <code>mock</code> for ones that don’t yet.</p><a class="cta" href="https://github.com/understub/understub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a></div>
-<pre># creates understub.yaml
-npx understub init
-
-# understub.yaml
+<div><h2>One file, one changed URL</h2><p>With Node.js 22.18 or later, run <code>npx understub init</code>. Edit <code>understub.yaml</code> with your service address, then run <code>npx understub start</code>.</p><p>Point your app’s orders API at <code>http://localhost:4010/orders</code>. Add an OpenAPI file and use <code>mode: mock</code> for services you’re still building.</p><a class="cta" href="https://github.com/understub/understub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a></div>
+<pre># understub.yaml
 services:
   orders:
-    target: https://orders.staging.example.com
+    target: https://orders.example.com
     mode: auto
     timeout: 3s
-  invoices:
-    mode: mock
-    openapi: ./specs/invoices.yaml
-
-# start it, then point your app at it
-npx understub start
-ORDERS_URL=http://localhost:4010/orders</pre></div></section>
+    maxAge: 24h
+    passthrough: [/auth]
+    writes: reject</pre></div></section>
 </main>
-<footer><b class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ffb9ae"/><rect x="4" y="4" width="24" height="16" rx="5" fill="#2b0912"/><circle cx="11" cy="10" r="2.2" fill="#ffe9ae"/><circle cx="21" cy="10" r="2.2" fill="#ffe9ae"/><path d="M12 14.4q4 3.4 8 0" fill="none" stroke="#ffe9ae" stroke-width="2" stroke-linecap="round"/><path d="M16 24.5L8.5 20.5v8zM16 24.5l7.500-4v8z" fill="#b3122c" stroke="#b3122c" stroke-width="1.500" stroke-linejoin="round"/></svg>Understub</b><p>An early version, in active development.</p><a href="https://github.com/understub/understub">GitHub</a><a href="#stage">Back to the stage</a></footer>
+<footer><b class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#ffb9ae"/><rect x="4" y="4" width="24" height="16" rx="5" fill="#2b0912"/><circle cx="11" cy="10" r="2.2" fill="#ffe9ae"/><circle cx="21" cy="10" r="2.2" fill="#ffe9ae"/><path d="M12 14.4q4 3.4 8 0" fill="none" stroke="#ffe9ae" stroke-width="2" stroke-linecap="round"/><path d="M16 24.5L8.5 20.5v8zM16 24.5l7.500-4v8z" fill="#b3122c" stroke="#b3122c" stroke-width="1.500" stroke-linejoin="round"/></svg>Understub</b><p><a href="https://github.com/understub/understub/releases/latest">Release notes</a></p><a href="https://github.com/understub/understub">GitHub</a><a href="#stage">Back to the stage</a></footer>
 
 <script>{
 const $=i=>document.getElementById(i);
@@ -180,19 +212,46 @@ for(let i=0;i<5;i++){const w=52,x=i*w;for(const f of [0,1])c+=`<path d="M${x} 0h
 for(let i=0;i<10;i++)c+=`<path d="M${i*120} 0h122v44q-61 62-122 0z" fill="url(#fold)"/><path d="M${i*120} 44q61 62 122 0" stroke="#ffe9ae" stroke-width="7" fill="none"/>`;
 $('curtains').innerHTML=c;
 
+let resetCopy;
+$('copy').onclick=async()=>{
+ const label=$('copy').querySelector('span');
+ clearTimeout(resetCopy);
+ try{await navigator.clipboard.writeText($('init').textContent);label.textContent='Copied'}
+ catch{
+  const range=document.createRange();range.selectNodeContents($('init'));
+  const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+  label.textContent='Selected';
+ }
+ resetCopy=setTimeout(()=>label.textContent='Copy',2200);
+};
+
 const reqs=[
- {n:'GET /orders/ORD-1042',h:'Requested before',s:200,live:{id:'ORD-1042',status:'pending',total:19.9},syn:null},
- {n:'GET /orders/ORD-7777',h:'Never requested',s:200,live:{id:'ORD-7777',status:'delivered',total:84.5},syn:{id:'ORD-7777',status:'shipped',total:39.8}},
- {n:'POST /orders',h:'A write',s:201,live:{id:'ORD-1045',status:'pending',total:62},syn:{id:'ORD-6318',status:'pending',total:62}}];
+ {n:'GET /orders/ORD-1042',live:{id:'ORD-1042',status:'pending',total:19.9}},
+ {n:'GET /orders/ORD-7777',live:{id:'ORD-7777',status:'delivered',total:84.5},syn:{id:'ORD-7777',status:'shipped',total:39.8}},
+ {n:'POST /orders',write:true,live:{id:'ORD-1045',status:'pending',total:62}}];
 const seen=new Set([0]);let down=true,cur=0;
-const ask=i=>{cur=i;const r=reqs[i],src=down?(seen.has(i)?'recording':'synthetic'):'live';if(!down)seen.add(i);draw(src)};
-const draw=src=>{const r=reqs[cur];
+const ask=i=>{cur=i;const r=reqs[i];
+ const rejected=down&&r.write;
+ const match=!down?'live':rejected?'write-rejected':seen.has(i)?'exact':'learned';
+ const src={live:'live',exact:'recording',learned:'synthetic','write-rejected':'none'}[match];
+ const status=rejected?'503 Service Unavailable':r.write?'201 Created':'200 OK';
+ const reason='service down (HTTP 503)';
+ const body=rejected?{error:'understub: mocked writes disabled',reason}:match==='learned'?r.syn:r.live;
+ if(!down)seen.add(i);
+ const why={
+  live:r.write?'The service created the order. The rejection policy only applies when a write would be mocked.':'The live service answered. Take it down again to replay this recording.',
+  exact:'This request matches a saved response. Understub can replay the order exactly as it came back.',
+  learned:'There’s no recording for this ID. Understub used the structure of earlier orders and filled in the requested ID.',
+  'write-rejected':'The service is down. With writes: reject, Understub returns an error instead of pretending the order was created.'
+ };
  $('leadA').style.transform=down?'translate(378px,466px) rotate(-11deg)':'translate(600px,466px)';
  $('subA').style.transform=down?'translate(600px,466px)':'translate(835px,440px) scale(.86)';
  $('leadA').classList.toggle('down',down);
  $('power').textContent=down?'Bring the orders service back':'Take the orders service down';
- $('reqs').innerHTML=reqs.map((q,i)=>`<button id="r${i}" aria-pressed="${i===cur}"><code>${q.n}</code><span>${seen.has(i)?'Recorded':q.h}</span></button>`).join('');
- $('out').innerHTML=`${r.n}\n\nHTTP/1.1 ${r.s} ${r.s===201?'Created':'OK'}\n<b>x-understub-source: ${src}</b>${down?'\nx-understub-reason: HTTP 503':''}\n\n${JSON.stringify(src==='synthetic'?r.syn:r.live,null,2)}`};
+ $('reqs').innerHTML=reqs.map((q,j)=>`<button id="r${j}" aria-pressed="${j===cur}"><code>${q.n}</code><span>${q.write?'Reject if down':seen.has(j)?'Recorded':'New ID'}</span></button>`).join('');
+ $('out').innerHTML=`${r.n}\n\nHTTP/1.1 ${status}\n<b>x-understub-source: ${src}\nx-understub-match: ${match}</b>${down?'\nx-understub-reason: '+reason:''}\n\n${JSON.stringify(body,null,2)}`;
+ $('why').textContent=why[match];
+};
 $('power').onclick=()=>{down=!down;ask(cur)};
 $('reqs').onclick=e=>{const b=e.target.closest('button');if(b){const i=+b.id.slice(1);ask(i);$('r'+i).focus()}};
 ask(0);
