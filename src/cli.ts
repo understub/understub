@@ -44,7 +44,7 @@ services:
     # failures: 3         # failures in a row before the service counts as down
     # retryEvery: 10s     # how often to test whether it is back
     # writes: remember    # remember: mocked writes show up in later reads | fake
-    # vary: [x-tenant-id] # headers that change the response
+    # vary: [x-tenant-id] # headers that change the response; see the README for users and countries
     # paths: ["/users/{username}"] # IDs that do not look like IDs
 
   # invoices:             # not built yet

@@ -54,7 +54,26 @@ services:
 
 Requests then go to the same domain as the page, so its cookies and origin match. Behind a proxy or a server of your own, Understub looks at `X-Forwarded-Host`.
 
-All countries share their recordings, so what was learned on `.dk` also stands in on `.se`. If their data differs, add the header that tells them apart to `vary`, such as `vary: [host]`.
+All countries share their recordings, so what was learned on `.dk` also stands in on `.se`. If their data differs, [keep them apart](#if-responses-differ-by-user-country-or-language) with `vary: ["{tld}"]`.
+
+### If responses differ by user, country or language
+
+Recordings are shared by everyone who uses the same Understub, so a mocked answer can be one that another user got. List what tells them apart under `vary`:
+
+```yaml
+services:
+  orders:
+    target: https://orders.staging.example.{tld}
+    vary:
+      - accept-language                             # any request header
+      - "{tld}"                                     # the country, as above; needs the quotes
+      - { header: authorization, claims: [sub] }    # the user, from the token (JWT) in this header
+```
+
+- **Tokens** change at every login, so name the claims that stay the same. Use dots for nested ones, such as `user.id`. If a token has none of them, the whole header counts: users stay apart, but nothing is replayed after a new login.
+- **Only hashes** of these values are stored.
+- **Without a recording of their own,** users get synthetic data. What Understub learned about an endpoint is still shared, so example texts and numbers in it can come from another user, country or language. The `x-understub-source` header and the in-app button show when that happens.
+- **Changing `vary`** means recording again. Delete the service's `recordings` folder in `dataDir` to clear out the old ones.
 
 ## Where a response comes from
 
@@ -63,7 +82,7 @@ Every proxied response has an `x-understub-source` header:
 | Source | Meaning |
 |---|---|
 | `live` | The real service answered |
-| `recording` | Same method, path, query and body as an earlier successful response |
+| `recording` | Same method, path, query, body and `vary` values as an earlier successful response |
 | `synthetic` | Generated from the OpenAPI spec, or else from the learned shape |
 | `none` | Nothing is known about this endpoint (502) |
 
@@ -142,7 +161,7 @@ Set `database` in the config, or `UNDERSTUB_DATABASE_URL`, to `postgres://user:p
 ## Good to know
 
 - **Mocked writes are never sent to the service.** Later reads show them while it is mocked, and they are forgotten once live data is back or, without a database, Understub restarts. Set `writes: fake` to turn that off. A write that timed out may still have reached the real service.
-- **Recordings are shared between users** of one Understub. If responses differ by tenant or user, list the deciding header under `vary`.
+- **Recordings are shared between users** of one Understub. If responses differ by tenant, user, country or language, [list what decides it](#if-responses-differ-by-user-country-or-language) under `vary`.
 - **Secrets:** request headers and bodies, and `set-cookie`, are never stored. Token-like fields are redacted by name and format. That is a best effort, so add your own under `redact`. Other response data is stored as is; do not point this at production.
 - **The proxy has no login.** The token protects switching and sharing, not the responses themselves. It listens on localhost by default; keep a shared one on an internal network.
 - Only JSON (and empty) responses are recorded. Integers above 2^53 lose precision when replayed.

@@ -120,6 +120,44 @@ test('separates recordings by the configured vary headers', async () => {
   assert.equal((await call('/shop/orders', { headers: { 'x-tenant': 'b' } })).source, 'synthetic');
 });
 
+const jwt = (claims: object) => `Bearer ${[{ alg: 'none' }, claims].map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).join('.')}.sig`;
+
+test('separates recordings by user, also after a new login', async () => {
+  const { state, call, app, dataDir } = await setup({ vary: ['accept-language', { header: 'Authorization', claims: ['user.id', 'viewing'] }] });
+  const as = (claims: object, language = 'da') => ({ headers: { authorization: jwt(claims), 'accept-language': language } });
+  await call('/shop/orders/1', as({ user: { id: 'user-ann' }, iat: 1 }));
+  await call('/shop/orders/1', as({ iat: 1 }));
+  state.failure = 503;
+  const source = async (init: RequestInit) => (await call('/shop/orders/1', init)).source;
+  assert.equal(await source(as({ user: { id: 'user-ann' }, iat: 2 })), 'recording');
+  assert.equal(await source(as({ user: { id: 'user-ann' }, iat: 2 }, 'en')), 'synthetic');
+  assert.equal(await source(as({ user: { id: 'user-bob' }, iat: 1 })), 'synthetic');
+  assert.equal(await source(as({ user: { id: 'user-ann' }, viewing: 'user-bob' })), 'synthetic');
+  assert.equal(await source(as({ iat: 1 })), 'recording');
+  assert.equal(await source(as({ iat: 2 })), 'synthetic', 'without the claims, the whole token counts');
+  assert.equal(await source({ headers: { authorization: 'not a token', 'accept-language': 'da' } }), 'synthetic');
+  await app.close();
+  const files = readdirSync(dataDir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+  assert.doesNotMatch(files.map((f) => f.name + readFileSync(join(f.parentPath, f.name), 'utf8')).join('\n'), /user-ann|user-bob/);
+});
+
+test('a mocked update starts from the recording of the same user', async () => {
+  const { state, call } = await setup({ vary: ['x-user'] });
+  const as = (user: string, init: RequestInit = {}) => ({ ...init, headers: { 'content-type': 'application/json', 'x-user': user } });
+  const patch = { method: 'PATCH', body: '{"name":"new"}' };
+  state.order = { owner: 'ann' };
+  await call('/shop/orders/1', as('ann'));
+  await call('/shop/orders/1', as('ann', patch));
+  state.order = { owner: 'bob' };
+  await call('/shop/orders/1', as('bob'));
+  state.failure = 503;
+  for (const user of ['ann', 'bob']) {
+    await call('/shop/orders/1', as(user, { ...patch, body: '{"name":"newer"}' }));
+    const { body } = await call('/shop/orders/1', as(user));
+    assert.deepEqual([body.owner, body.name], [user, 'newer']);
+  }
+});
+
 test('live mode never mocks', async () => {
   const { state, call } = await setup({ mode: 'live' });
   await call('/shop/orders/42');

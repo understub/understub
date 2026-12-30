@@ -323,3 +323,37 @@ test('requests go to the service on the same domain as the page', async () => {
   assert.deepEqual([dk['x-understub-source'], dk.link], ['recording', '</shop/next>; rel="next"'], 'countries share recordings');
   assert.throws(() => parseConfig({ services: { a: { target: 'https://a.{tld}' } } }, '/'), /list the possible values/);
 });
+
+test('countries can have their own recordings, also from a HAR file', async () => {
+  const { app, dataDir, start } = await setup();
+  await app.close();
+  const service = { target: 'https://api.x.{tld}', vary: ['{tld}'] };
+  const config = parseConfig({ dataDir, tlds: ['dk', 'se'], services: { shop: service } }, dataDir);
+  const entry = (url: string, id: number, origin: string) => ({
+    startedDateTime: '2026-12-01T10:00:00.000Z',
+    request: { method: 'GET', url, headers: [{ name: 'Origin', value: origin }] },
+    response: { status: 200, headers: [], content: { mimeType: 'application/json', text: JSON.stringify({ id }) } },
+  });
+  const services = createServices(config);
+  importHar(JSON.stringify({ log: { entries: [
+    entry('https://api.x.dk/a', 1, 'https://local.x.dk'), entry('https://api.x.se/a', 2, 'https://local.x.dk'),
+    entry('http://localhost:4010/shop/b', 3, 'https://local.x.se'),
+  ] } }), config, services, createScrubber());
+  services[0]!.store.flush();
+
+  const { call } = await start({ ...service, mode: 'mock' }, { tlds: ['dk', 'se'] });
+  const get = async (path: string, tld: string) => (({ source, body }) => [source, body.id])(await call(path, { headers: { origin: `https://local.x.${tld}` } }));
+  assert.deepEqual(await get('/shop/a', 'dk'), ['recording', 1]);
+  assert.deepEqual(await get('/shop/a', 'se'), ['recording', 2]);
+  assert.deepEqual(await get('/shop/b', 'se'), ['recording', 3]);
+  assert.equal((await get('/shop/b', 'dk'))[0], 'synthetic');
+});
+
+test('explains mistakes in vary', () => {
+  const vary = (v: unknown) => () => parseConfig({ services: { a: { target: 'https://a.com', vary: v } } }, '/');
+  assert.throws(vary(['{tld}']), /needs a target with/);
+  assert.throws(vary([{ '{tld}': null }]), /expected header names/);
+  assert.throws(vary([{ tld: null }]), /in quotes/);
+  assert.throws(vary([{ header: 'authorization' }]), /at least one claim/);
+  assert.throws(vary([{ header: 'authorization', claim: 'sub' }]), /unknown setting "claim"/);
+});

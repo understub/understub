@@ -61,10 +61,10 @@ export async function setup(service: Record<string, unknown> = {}, extra: Record
 
   const dataDir = mkdtempSync(join(tmpdir(), 'understub-test-'));
   cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
-  const start = async () => {
+  const start = async (changed: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => {
     const app = createUnderstub(parseConfig({
-      dataDir, ...extra,
-      services: { shop: { target: `${target}/api`, timeout: '200ms', retryEvery: '100ms', ...service } },
+      dataDir, ...extra, ...more,
+      services: { shop: { target: `${target}/api`, timeout: '200ms', retryEvery: '100ms', ...service, ...changed } },
     }, dataDir), () => {});
     await app.ready();
     const base = await listen(app.server);

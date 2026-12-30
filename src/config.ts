@@ -8,6 +8,9 @@ export type Mode = 'auto' | 'live' | 'mock';
 /** `remember` shows mocked writes in later reads; `fake` only answers them. */
 export type Writes = 'remember' | 'fake';
 
+/** What separates recordings: a request header, the domain ending ("{tld}"), or claims of a token in a header. */
+export type Vary = string | { header: string; claims: string[] };
+
 export interface ServiceConfig {
   name: string;
   /** Path prefix on the proxy, without a trailing slash. */
@@ -22,8 +25,8 @@ export interface ServiceConfig {
   openapi?: string;
   /** Path templates for IDs that cannot be recognised automatically, e.g. /users/{username}. */
   paths: string[];
-  /** Request headers that change the response, e.g. a tenant ID. */
-  vary: string[];
+  /** What changes the response besides the request itself, e.g. a tenant ID, the country or the user. */
+  vary: Vary[];
   writes: Writes;
 }
 
@@ -69,6 +72,19 @@ const integer = (v: unknown, where: string, fallback: number, min = 1): number =
 const strings = (v: unknown, where: string): string[] => {
   if (v === undefined) return [];
   return Array.isArray(v) && v.every((x) => typeof x === 'string') ? v : fail(`${where}: expected a list of strings`);
+};
+
+const varyList = (v: unknown, where: string, follows: boolean): Vary[] => {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return fail(`${where}: expected a list`);
+  return v.map((x): Vary => {
+    if (x === '{tld}') return follows ? x : fail(`${where}: "{tld}" needs a target with {tld} in it`);
+    if (typeof x === 'string') return x.toLowerCase();
+    if (!isObject(x) || typeof x.header !== 'string') return fail(`${where}: expected header names, "{tld}" (in quotes), or { header, claims }`);
+    onlyKeys(x, ['header', 'claims'], where);
+    const claims = strings(x.claims, `${where}.claims`);
+    return claims.length ? { header: x.header.toLowerCase(), claims } : fail(`${where}.claims: list at least one claim, such as sub`);
+  });
 };
 
 const onlyKeys = (obj: object, allowed: string[], where: string) => {
@@ -120,7 +136,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
       retryEveryMs: duration(s.retryEvery, `${at}.retryEvery`, 10_000),
       openapi: s.openapi === undefined ? undefined : resolve(baseDir, String(s.openapi)),
       paths: strings(s.paths, `${at}.paths`),
-      vary: strings(s.vary, `${at}.vary`).map((h) => h.toLowerCase()),
+      vary: varyList(s.vary, `${at}.vary`, targets.size > 0),
     };
   });
 

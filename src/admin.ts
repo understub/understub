@@ -4,16 +4,13 @@ import type { Config, Mode } from './config.ts';
 import { PAGE } from './page.ts';
 import { parseJson, type Service } from './recorder.ts';
 import { exportAll } from './share.ts';
-import { isObject, sha256 } from './util.ts';
+import { hostName, isObject, sha256 } from './util.ts';
 import { WIDGET } from './widget.ts';
 
 type SendJson = (req: IncomingMessage, res: ServerResponse, status: number, body: unknown, headers?: OutgoingHttpHeaders) => void;
 
 /** Any port on this machine. */
 export const isLocalOrigin = (origin: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
-
-/** The name in a Host header, without the port. */
-export const hostName = (host = '') => host.replace(/:\d+$/, '').toLowerCase();
 
 const isLoopback = (host: string) => /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(host);
 

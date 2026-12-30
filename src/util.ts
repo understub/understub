@@ -8,6 +8,9 @@ export const isObject = (v: unknown): v is Record<string, any> =>
 
 export const isJsonObject = (v: Json | undefined): v is JsonObject => isObject(v);
 
+/** The name in a Host header, without the port. */
+export const hostName = (host = '') => host.replace(/:\d+$/, '').toLowerCase();
+
 export const sha256 = (...parts: (string | Buffer)[]): string => {
   const h = createHash('sha256');
   for (const p of parts) h.update(p).update('\0');
