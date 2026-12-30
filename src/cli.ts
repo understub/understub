@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 import { direct, fetchEndpoints, findUncovered, patternsNeeded, scenariosFrom, throughUnderstub, writeScenarios } from './failstage.ts';
+import { purge } from './purge.ts';
 import { createUnderstub } from './proxy.ts';
 import { createScrubber } from './scrub.ts';
 import { openStores } from './shared.ts';
@@ -16,6 +17,7 @@ const HELP = `understub: a stand-in for flaky or unfinished APIs
   understub start                run the proxy; its status page is at /__understub
   understub import <file.har>    learn from a browser session saved as a HAR file
   understub pull <url>           copy recordings from another Understub
+  understub purge <service>      preview stored data, add --apply to delete (stop all instances first)
   understub changes              list how live APIs changed (--fail: exit with 1 if any did)
 
   understub failstage scenarios  turn real outages into scenarios in failstage.json
@@ -43,7 +45,10 @@ services:
     timeout: 3s
     # failures: 3         # failures in a row before the service counts as down
     # retryEvery: 10s     # how often to test whether it is back
-    # writes: remember    # remember: mocked writes show up in later reads | fake
+    # writes: remember    # remember, fake or reject mocked writes
+    # passthrough: [/auth, /session]  # live only, never recorded
+    # maxAge: 7d          # stop replaying older recordings
+    # strictVary: true    # require every vary value, disable learning from live data
     # vary: [x-tenant-id] # headers that change the response; see the README for users and countries
     # paths: ["/users/{username}"] # IDs that do not look like IDs
 
@@ -69,7 +74,7 @@ const isRunning = (pid: number) => {
 /** Two processes writing the same recordings would undo each other's work. */
 function lock(config: Config): void {
   const file = join(config.dataDir, '.lock');
-  mkdirSync(config.dataDir, { recursive: true });
+  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
   if (existsSync(file)) {
     const [pid, host] = readFileSync(file, 'utf8').split(' ');
     if (host === hostname() && Number(pid) !== process.pid && isRunning(Number(pid))) {
@@ -96,6 +101,7 @@ async function main(): Promise<void> {
       url: { type: 'string' },
       direct: { type: 'boolean', default: false },
       out: { type: 'string', default: 'failstage.json' },
+      apply: { type: 'boolean', default: false },
       fail: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h' },
     },
@@ -108,13 +114,23 @@ async function main(): Promise<void> {
     writeFileSync(values.config, SAMPLE);
     return void console.log(`Created ${values.config}. Edit it, then run "understub start".`);
   }
-  if (!['start', 'import', 'pull', 'changes', 'failstage'].includes(command)) throw new ConfigError(`unknown command "${command}"\n\n${HELP}`);
+  if (!['start', 'import', 'pull', 'purge', 'changes', 'failstage'].includes(command)) throw new ConfigError(`unknown command "${command}"\n\n${HELP}`);
 
   const config = loadConfig(values.config);
   if (values.host) config.host = values.host;
   if (values.port) {
     config.port = Number(values.port);
     if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) throw new ConfigError(`invalid port "${values.port}"`);
+  }
+
+  if (command === 'purge') {
+    if (!argument || positionals.length !== 2) throw new ConfigError('usage: understub purge <service> [--apply]');
+    if (!config.database) lock(config);
+    const counts = await purge(config, argument, values.apply);
+    console.log(`${argument} (${config.database ? 'Postgres' : config.dataDir}) ${values.apply ? 'deleted' : 'preview'}`);
+    for (const [kind, n] of Object.entries(counts)) console.log(`  ${kind}: ${n}`);
+    if (!values.apply) console.log('No data deleted. Stop all instances and repeat with --apply to delete.');
+    return;
   }
 
   /** For commands that run once: these need the database, where a running Understub does without for a while. */
@@ -141,7 +157,7 @@ async function main(): Promise<void> {
       const token = values.token ?? process.env.UNDERSTUB_TOKEN ?? config.token;
       const { protocol, hostname: host } = new URL(argument);
       if (token && protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(host)) {
-        console.warn('Warning: the token is sent unencrypted, because the address starts with http://.');
+        throw new ConfigError('use HTTPS when sending a token to a remote Understub');
       }
       report(await pull(argument, token, services, scrub), 'Copied');
     }
@@ -200,7 +216,7 @@ async function main(): Promise<void> {
   app.server.listen(config.port, config.host, () => {
     const a = app.server.address() as { port: number };
     console.log(`understub listening on http://${config.host}:${a.port}`);
-    for (const s of config.services) console.log(`  ${s.prefix || '/'} -> ${s.target?.href ?? '(no target)'}${s.targets.size > 1 ? ` (and ${[...s.targets.keys()].slice(1).map((t) => `.${t}`).join(', ')})` : ''} [${s.mode}]`);
+    for (const s of config.services) console.log(`  ${s.prefix || '/'} -> ${s.target?.origin ?? '(no target)'}${s.targets.size > 1 ? ` (and ${[...s.targets.keys()].slice(1).map((t) => `.${t}`).join(', ')})` : ''} [${s.mode}]`);
     console.log(`  status page: http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${a.port}/__understub`);
     if (!config.token && !/^(localhost|127\.|::1)/.test(config.host)) {
       console.log('  no "token" in the config, so modes cannot be switched and recordings cannot be shared');

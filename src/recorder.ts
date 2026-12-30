@@ -62,7 +62,7 @@ export const createServices = (config: Config): Service[] =>
       config: c,
       mode: c.mode,
       breaker: new Breaker(c.failuresToOpen, c.retryEveryMs),
-      store: new Store(config.dataDir, c.name, c.paths, config.maxRecordings),
+      store: new Store(config.dataDir, c.name, c.paths, config.maxRecordings, c.maxAgeMs),
       memory: new Memory(),
       openapi: c.openapi ? new OpenApi(c.openapi) : undefined,
     }))
@@ -96,24 +96,45 @@ export function tldFor(c: ServiceConfig, header: Header): string | undefined {
 }
 
 /** Claims of a JWT, by dotted path. The signature is not checked: this only picks a recording. */
-function claimsOf(token: string, paths: string[]): string | undefined {
+function claimsOf(token: string, paths: string[], strict: boolean): string | undefined {
   const payload = parseJson(Buffer.from(token.split(' ').at(-1)!.split('.')[1] ?? '', 'base64url'));
   const values = paths.map((p) => {
     const v = p.split('.').reduce<unknown>((o, k) => (isObject(o) && Object.hasOwn(o, k) ? o[k] : undefined), payload);
     return typeof v === 'string' || typeof v === 'number' ? v : null;
   });
+  if (strict && values.some((v) => v === null || v === '')) return undefined;
   return values.some((v) => v !== null) ? JSON.stringify(values) : undefined;
 }
 
-export const varyOf = (c: ServiceConfig, header: Header, tld: string | undefined): string =>
-  c.vary.map((v) => {
-    if (v === '{tld}') return `${v}=${tld}`;
-    if (typeof v === 'string') return `${v}=${header(v) ?? ''}`;
-    const sent = header(v.header) ?? '';
-    const claims = claimsOf(sent, v.claims);
-    // Without any of the claims the whole header counts, so that users are never mixed up.
-    return claims === undefined ? `${v.header}=${sent}` : `${v.header} ${JSON.stringify(v.claims)}=${claims}`;
-  }).join('\n');
+export function varyOf(c: ServiceConfig, header: Header, tld: string | undefined): string | undefined {
+  const values: string[] = [];
+  for (const v of c.vary) {
+    if (v === '{tld}') {
+      values.push(`${v}=${tld}`);
+      continue;
+    }
+    const name = typeof v === 'string' ? v : v.header;
+    const sent = header(name) ?? '';
+    if (c.strictVary && !sent.trim()) return undefined;
+    if (typeof v === 'string') values.push(`${name}=${sent}`);
+    else {
+      const claims = claimsOf(sent, v.claims, c.strictVary);
+      if (c.strictVary && claims === undefined) return undefined;
+      values.push(claims === undefined ? `${name}=${sent}` : `${name} ${JSON.stringify(v.claims)}=${claims}`);
+    }
+  }
+  return (c.strictVary ? 'strict\n' : '') + values.join('\n');
+}
+
+/** Match complete path segments. Ambiguous encoding is safer to leave unrecorded. */
+export function passesThrough(c: ServiceConfig, path: string): boolean {
+  if (!c.passthrough.length) return false;
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { return true; }
+  if (/[\\%?#;]|\/\/|\/\.{1,2}(\/|$)/.test(decoded)) return true;
+  const lower = decoded.toLowerCase();
+  return c.passthrough.some((p) => p === '/' || lower === p.toLowerCase() || lower.startsWith(p.toLowerCase() + '/'));
+}
 
 export function describeRequest(
   scrub: Scrubber,
@@ -144,7 +165,7 @@ export function record(
   const recordedAt = response.at ?? new Date().toISOString();
   // Seeing the same response again teaches nothing, and would make its fields look more certain.
   if (!svc.store.save(ex.key, { recordedAt, method: ex.method, path, query: ex.query, status, headers, body })) return [];
-  const learned = svc.store.learn(ex.method, path, status, body).map((d) => ({ ...d, source: 'earlier responses' as const }));
+  const learned = svc.config.strictVary ? [] : svc.store.learn(ex.method, path, status, body).map((d) => ({ ...d, source: 'earlier responses' as const }));
   const op = body === undefined ? undefined : svc.openapi?.match(ex.method, ex.path);
   if (!op?.schema || op.status !== status) return learned;
   return [...compareToSchema(op.schema, body!, op.doc).map((d) => ({ ...d, source: 'spec' as const })), ...learned];

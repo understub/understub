@@ -13,10 +13,10 @@ const left=script.dataset.position==='left';
 const store={get:k=>{try{return sessionStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{sessionStorage.setItem(k,v)}catch{}}};
 
 const seen=[];let status=null,open=store.get('understub-open')==='1',changed=false,problem='',soon;
-const note=(method,url,code,source)=>{
+const note=(method,url,code,source,match)=>{
   if(!source)return;
-  let path=url;try{const u=new URL(url,location.href);path=(u.origin===origin?'':u.host)+u.pathname+u.search}catch{}
-  seen.unshift({method:String(method).toUpperCase(),path,code,source});
+  let path='…';try{const u=new URL(url,location.href);path=(u.origin===origin?'':u.host)+u.pathname}catch{}
+  seen.unshift({method:String(method).toUpperCase(),path,code,source,match});
   if(seen.length>50)seen.pop();
   // Update the count right away, once per burst of requests.
   if(source!=='live'){clearTimeout(soon);soon=setTimeout(refresh,150)}
@@ -25,7 +25,7 @@ const note=(method,url,code,source)=>{
 const realFetch=window.fetch;
 window.fetch=function(input,init){
   const result=realFetch.apply(this,arguments);
-  result.then(r=>{try{const q=input instanceof Request?input:null;note(init?.method||q?.method||'GET',r.url||q?.url||String(input),r.status,r.headers.get('x-understub-source'))}catch{}},()=>{});
+  result.then(r=>{try{const q=input instanceof Request?input:null;note(init?.method||q?.method||'GET',r.url||q?.url||String(input),r.status,r.headers.get('x-understub-source'),r.headers.get('x-understub-match'))}catch{}},()=>{});
   return result};
 const {open:xhrOpen,send:xhrSend}=XMLHttpRequest.prototype;
 const about=new WeakMap();
@@ -34,7 +34,7 @@ XMLHttpRequest.prototype.send=function(){
   this.addEventListener('loadend',()=>{try{const [method,url]=about.get(this)||['GET',''];
     // Reading all headers avoids the console error for asking for one that is not exposed.
     const line=(this.getAllResponseHeaders()||'').split('\\r\\n').find(l=>/^x-understub-source:/i.test(l));
-    note(method,this.responseURL||url,this.status,line&&line.split(':')[1].trim())}catch{}},{once:true});
+    note(method,this.responseURL||url,this.status,line&&line.split(':')[1].trim(),line&&this.getResponseHeader('x-understub-match'))}catch{}},{once:true});
   return xhrSend.apply(this,arguments)};
 
 const css=':host{all:initial;color-scheme:light dark;--card:light-dark(#fff,#2b0b16);--ink:light-dark(#2b0912,#ffe4dd);--soft:light-dark(#75505a,#d2aaa7);--line:light-dark(#ecd2cb,#56232f);--red:#b3122c;--mock:#ffe08a}'
@@ -111,7 +111,7 @@ const draw=()=>{
   if(status&&!status.canControl)kids.push(el('p',{className:'soft',textContent:'To switch services, unlock the status page with the token.'}));
   kids.push(el('h2',{textContent:'Requests from this page'}));
   if(!seen.length)kids.push(el('p',{className:'soft',textContent:'None yet that went through Understub.'}));
-  for(const r of seen)kids.push(el('div',{className:'r'},el('code',{textContent:r.method+' '+r.path}),el('span',{className:'soft',textContent:r.code}),el('span',{className:'t '+(r.source==='live'?'':'mock'),textContent:LABEL[r.source]||r.source})));
+  for(const r of seen)kids.push(el('div',{className:'r'},el('code',{textContent:r.method+' '+r.path}),el('span',{className:'soft',textContent:r.code}),el('span',{className:'t '+(r.source==='live'?'':'mock'),textContent:(LABEL[r.source]||r.source)+(r.match&&r.match!==r.source?' · '+r.match:'')})));
   inner.replaceChildren(...kids);inner.scrollTop=top;if(focus)$(focus)?.focus()};
 const refresh=async()=>{
   try{const r=await realFetch(base+'status');status=r.ok?await r.json():null}catch{status=null}

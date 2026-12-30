@@ -6,7 +6,7 @@ import type { Config, Mode } from './config.ts';
 import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
 import {
-  describeRequest, isJson, parseJson, rebase, record, tldFor, varyOf,
+  describeRequest, isJson, parseJson, passesThrough, rebase, record, tldFor, varyOf,
   RECORDED_HEADERS, RECORDED_METHODS, type Exchange, type Outage, type Service,
 } from './recorder.ts';
 import { openStores } from './shared.ts';
@@ -16,7 +16,7 @@ import { hostName, seedOf, type Json } from './util.ts';
 const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
 const LIMIT_PARAMS = ['limit', 'per_page', 'perPage', 'page_size', 'pageSize', 'size', 'take', 'first'];
-const EXPOSED = 'x-understub-source, x-understub-reason, x-understub-recorded-at, x-understub-optional';
+const EXPOSED = 'x-understub-source, x-understub-reason, x-understub-recorded-at, x-understub-optional, x-understub-match, x-understub-remembered';
 const MAX_OUTAGE_ENDPOINTS = 50;
 
 interface Answer {
@@ -84,12 +84,16 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
 
   const originAllowed = (origin: string) =>
-    config.cors.includes('*') || config.cors.includes(origin) || isLocalOrigin(origin);
+    config.cors.includes('*') || config.cors.includes(origin) || (config.allowLocalOrigins && isLocalOrigin(origin));
 
   /** CORS for allowed browser origins, whether the answer is live or mocked. */
   const cors = (req: IncomingMessage, headers: OutgoingHttpHeaders): OutgoingHttpHeaders => {
     const origin = req.headers.origin;
-    if (!origin || !originAllowed(origin)) return headers;
+    if (!origin) return headers;
+    if (!originAllowed(origin)) {
+      // An upstream may have a broader CORS policy than this proxy.
+      return Object.fromEntries(Object.entries(headers).filter(([k]) => !k.startsWith('access-control-')));
+    }
     const exposed = headers['access-control-expose-headers'];
     const names = Object.keys(headers).filter((h) => RECORDED_HEADERS.test(h));
     return {
@@ -222,7 +226,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     };
   }
 
-  const forward = (svc: Service, target: URL, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
+  const forward = (svc: Service, target: URL, ex: Exchange, req: IncomingMessage, res: ServerResponse, bypass = false) =>
     new Promise<Outcome>((resolve) => {
       const secure = target.protocol === 'https:';
       const safe = ex.method === 'GET' || ex.method === 'HEAD';
@@ -232,7 +236,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       delete headers.expect;
       delete headers['content-length'];
       if (ex.body.length || !safe) headers['content-length'] = ex.body.length;
-      if (safe && !svc.store.has(ex.key)) {
+      if (!bypass && safe && !svc.store.has(ex.key)) {
         // Ask for the full response once, since a 304 would leave nothing to replay.
         delete headers['if-none-match'];
         delete headers['if-modified-since'];
@@ -283,7 +287,8 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         if (typeof out.location === 'string') out.location = rebase(svc.config, 'location', out.location);
         if (Array.isArray(out['set-cookie'])) out['set-cookie'] = out['set-cookie'].map((c) => cookieFor(req.headers.host, c));
         out['x-understub-source'] = 'live';
-        if (config.optionalHints) Object.assign(out, hints(svc, ex));
+        out['x-understub-match'] = bypass ? 'passthrough' : 'live';
+        if (!bypass && config.optionalHints) Object.assign(out, hints(svc, ex));
 
         const chunks: Buffer[] = [];
         let size = 0;
@@ -300,6 +305,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
           res.once('close', () => (r.complete ? undefined : current.destroy()));
           finish({ kind: 'sent', status });
         };
+        if (bypass) return stream();
         const empty = status === 204 || status === 205 || r.headers['content-length'] === '0';
         if (ex.method !== 'HEAD' && !empty && !GATEWAY_ERRORS.has(status) && !isJson(r.headers['content-type'])) return stream();
 
@@ -331,7 +337,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     });
 
   const hints = (svc: Service, ex: Exchange): OutgoingHttpHeaders => {
-    if (!config.optionalHints) return {};
+    if (!config.optionalHints || svc.config.strictVary) return {};
     let value = '';
     const method = ex.method === 'HEAD' ? 'GET' : ex.method;
     const op = svc.openapi?.match(method, ex.path);
@@ -346,11 +352,11 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   const invent = (svc: Service, ex: Exchange): Answer | undefined => {
     const method = ex.method === 'HEAD' ? 'GET' : ex.method;
     const rec = svc.store.find(ex.key);
-    if (rec) {
+    if (rec && !svc.store.expired(rec)) {
       return {
         source: 'recording',
         status: rec.status,
-        headers: { ...rec.headers, 'x-understub-recorded-at': rec.recordedAt },
+        headers: { ...rec.headers, 'x-understub-recorded-at': rec.recordedAt, 'x-understub-match': 'exact' },
         body: rec.body,
       };
     }
@@ -362,7 +368,10 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     const reply = (status: number, body: Json | undefined): Answer => ({
       source: 'synthetic',
       status,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      headers: {
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        'x-understub-match': (rec ? 'expired-' : '') + (op ? 'openapi' : 'learned'),
+      },
       body,
     });
 
@@ -380,6 +389,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       return reply(op.status, method === 'GET' || ex.json === undefined ? body : echo(op.schema, body, ex.json, op.doc));
     }
 
+    if (svc.config.strictVary) return undefined;
     const known = svc.store.learned(method, scrub.text(ex.path));
     if (known) {
       if (!known.schema) return reply(known.status, undefined);
@@ -402,6 +412,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         const seen = memory.read(ex.scope, ex.path, ex.search, answer?.body);
         if (seen.changed) {
           extra['x-understub-remembered'] = 'true';
+          extra['x-understub-match'] = 'remembered';
           const json = { 'content-type': 'application/json' };
           answer = seen.body === null
             ? { source: 'synthetic', status: 404, headers: json, body: { error: 'Not found' } }
@@ -482,9 +493,23 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
 
     const method = req.method ?? 'GET';
     const path = fullPath.slice(svc.config.prefix.length) || '/';
-    const header = (h: string) => (req.headers[h] === undefined ? undefined : String(req.headers[h]));
+    const header = (h: string) => Object.hasOwn(req.headers, h) ? String(req.headers[h]) : undefined;
     const tld = tldFor(svc.config, header);
-    const ex = describeRequest(scrub, { method, path, search, body, type: header('content-type'), vary: varyOf(svc.config, header, tld) });
+    const bypass = passesThrough(svc.config, path);
+    const vary = bypass ? '' : varyOf(svc.config, header, tld);
+    if (vary === undefined) {
+      return sendJson(req, res, 400, { error: 'understub: missing required identity' },
+        { 'x-understub-source': 'none', 'x-understub-match': 'missing-identity' });
+    }
+    const ex = describeRequest(scrub, { method, path, search, body, type: header('content-type'), vary });
+    if (bypass) {
+      // A mock-only session must never send a real write, even on an excluded route.
+      const headers = { 'x-understub-source': 'none', 'x-understub-match': 'passthrough' };
+      if (svc.mode === 'mock') return sendJson(req, res, 503, { error: 'understub: path excluded from mocking' }, headers);
+      const result = await forward(svc, svc.config.targets.get(tld ?? '') ?? svc.config.target!, ex, req, res, true);
+      if (result.kind === 'failed') sendJson(req, res, 502, { error: 'understub: live service unavailable' }, headers);
+      return;
+    }
     const { name } = svc.config;
     const { mode } = svc;
     const line = `${method} ${svc.config.prefix}${scrub.text(path)}`;
@@ -511,6 +536,12 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     }
 
     if (mode !== 'mock') noteOutage(svc, ex, svc.breaker.lastError ?? failed.reason);
+    if (mode !== 'live' && svc.config.writes === 'reject' && method !== 'GET' && method !== 'HEAD') {
+      if (failed.oversized) return failed.oversized.stream();
+      if (failed.reply) return send(req, res, failed.reply);
+      return sendJson(req, res, 503, { error: 'understub: mocked writes disabled', reason: failed.reason },
+        { 'x-understub-source': 'none', 'x-understub-match': 'write-rejected', 'x-understub-reason': failed.reason });
+    }
     if (mode !== 'live') await shared?.catchUp();
     const m = mode === 'live' ? undefined : mock(svc, ex);
     // Other instances must know about a mocked write before the client can ask one of them for it.
@@ -530,16 +561,17 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       error: `understub: no ${mode === 'live' ? 'live response' : 'recording, spec or learned shape'} for ${method} ${scrub.text(path)}`,
       service: name,
       reason: failed.reason,
-    }, { 'x-understub-source': 'none', 'x-understub-reason': failed.reason });
+    }, { 'x-understub-source': 'none', 'x-understub-reason': failed.reason,
+      'x-understub-match': mode === 'live' ? 'live' : svc.store.find(ex.key) ? 'expired' : 'miss' });
   };
 
   const server = http.createServer((req, res) => {
     if (closing) res.shouldKeepAlive = false;
     handle(req, res).catch((e: Error) => {
       if (res.destroyed) return;
-      log(`! ${req.method} ${scrub.text(req.url ?? '')}: ${e.stack}`);
+      log(`! ${req.method}: ${scrub.text(e.message)}`);
       if (res.headersSent) res.destroy();
-      else sendJson(req, res, 500, { error: `understub: internal error: ${e.message}` });
+      else sendJson(req, res, 500, { error: 'understub: internal error' });
     });
   });
 

@@ -41,7 +41,7 @@ export function createAdmin({ config, services, status, setMode, forget, isClosi
     const known = isLoopback(name) || config.cors.some((o) => URL.canParse(o) && new URL(o).hostname === name);
     return isLoopback(config.host) && known &&
       (origin === undefined || (URL.canParse(origin) && new URL(origin).host === host) ||
-        (otherApps && (isLocalOrigin(origin) || config.cors.includes(origin))));
+        (otherApps && ((config.allowLocalOrigins && isLocalOrigin(origin)) || config.cors.includes(origin))));
   };
 
   const readSmall = async (req: IncomingMessage): Promise<unknown> => {
@@ -76,12 +76,23 @@ export function createAdmin({ config, services, status, setMode, forget, isClosi
       return sendJson(req, res, isClosing() ? 503 : 200, { ok: !isClosing() });
     }
     if (route === 'GET /__understub/status') {
-      return sendJson(req, res, 200, { ...status(), canControl: mayControl(req, true), needsToken: Boolean(config.token) });
+      const canControl = mayControl(req, true);
+      const summary = canControl ? status() : {
+        services: services.map((s) => ({
+          name: s.config.name, mode: s.mode,
+          serving: s.mode === 'mock' || (s.mode === 'auto' && s.breaker.open) ? 'mock' : 'live',
+        })),
+        changes: [], outages: [], database: null,
+      };
+      return sendJson(req, res, 200, { ...summary, canControl, needsToken: Boolean(config.token) });
     }
     if (!['POST /__understub/mode', 'POST /__understub/forget', 'GET /__understub/export'].includes(route)) {
       return sendJson(req, res, 404, { error: 'understub: no such page' });
     }
     // Downloading everything is more than a widget needs, so other apps' pages cannot.
+    if (route.endsWith('/export') && !config.token) {
+      return sendJson(req, res, 403, { error: 'understub: configure a token to export recordings' });
+    }
     if (!mayControl(req, !route.endsWith('/export'))) {
       const why = config.token ? 'this needs the token from the config' : 'set "token" in the config to do this from another machine';
       return sendJson(req, res, 403, { error: `understub: ${why}` });

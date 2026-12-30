@@ -6,7 +6,7 @@ import { isObject } from './util.ts';
 export type Mode = 'auto' | 'live' | 'mock';
 
 /** `remember` shows mocked writes in later reads; `fake` only answers them. */
-export type Writes = 'remember' | 'fake';
+export type Writes = 'remember' | 'fake' | 'reject';
 
 /** What separates recordings: a request header, the domain ending ("{tld}"), or claims of a token in a header. */
 export type Vary = string | { header: string; claims: string[] };
@@ -28,6 +28,9 @@ export interface ServiceConfig {
   /** What changes the response besides the request itself, e.g. a tenant ID, the country or the user. */
   vary: Vary[];
   writes: Writes;
+  passthrough: string[];
+  strictVary: boolean;
+  maxAgeMs?: number;
 }
 
 export interface Config {
@@ -38,7 +41,7 @@ export interface Config {
   database?: string;
   /** Domain endings the app runs on, such as dk and se. Fills in {tld} in targets and cors. */
   tlds: string[];
-  /** Extra origins allowed to call the proxy from a browser; localhost always is. */
+  allowLocalOrigins: boolean;
   cors: string[];
   /** Needed to change modes or download recordings when not on localhost. */
   token?: string;
@@ -58,9 +61,9 @@ const fail = (msg: string): never => {
 
 const duration = (v: unknown, where: string, fallback: number): number => {
   if (v === undefined) return fallback;
-  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m)?$/.exec(String(v));
-  const ms = m ? Number(m[1]) * { ms: 1, s: 1000, m: 60_000 }[(m[2] ?? 'ms') as 'ms' | 's' | 'm'] : 0;
-  return ms > 0 ? ms : fail(`${where}: expected a duration such as 500ms or 3s, got "${v}"`);
+  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/.exec(String(v));
+  const ms = m ? Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[(m[2] ?? 'ms') as 'ms' | 's' | 'm' | 'h' | 'd'] : 0;
+  return Number.isFinite(ms) && ms > 0 ? ms : fail(`${where}: expected a duration such as 500ms or 3s, got "${v}"`);
 };
 
 const integer = (v: unknown, where: string, fallback: number, min = 1): number => {
@@ -95,9 +98,14 @@ const onlyKeys = (obj: object, allowed: string[], where: string) => {
 
 export function parseConfig(raw: unknown, baseDir: string): Config {
   if (!isObject(raw)) return fail('config must be a YAML mapping with a "services" section');
-  onlyKeys(raw, ['host', 'port', 'dataDir', 'database', 'tlds', 'cors', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
+  onlyKeys(raw, ['host', 'port', 'dataDir', 'database', 'tlds', 'cors', 'allowLocalOrigins', 'token', 'optionalHints', 'redact', 'maxBodyBytes', 'maxRecordings', 'services'], 'config');
   if (!isObject(raw.services) || !Object.keys(raw.services).length) return fail('config: define at least one service');
 
+  if (raw.allowLocalOrigins !== undefined && typeof raw.allowLocalOrigins !== 'boolean') {
+    fail('allowLocalOrigins: expected true or false');
+  }
+  const cors = strings(raw.cors, 'cors');
+  if (raw.allowLocalOrigins === false && cors.includes('*')) fail('cors: list exact origins when allowLocalOrigins is false');
   const tlds = strings(raw.tlds, 'tlds').map((t) => t.toLowerCase().replace(/^\./, ''));
   for (const t of tlds) if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(t)) fail(`tlds: "${t}" is not a domain ending such as dk or co.uk`);
 
@@ -105,12 +113,12 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     const at = `services.${name}`;
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) fail(`${at}: use only letters, digits, "-" and "_" in names`);
     if (!isObject(s)) return fail(`${at}: expected a mapping`);
-    onlyKeys(s, ['target', 'mode', 'prefix', 'timeout', 'failures', 'retryEvery', 'openapi', 'paths', 'vary', 'writes'], at);
+    onlyKeys(s, ['target', 'mode', 'prefix', 'timeout', 'failures', 'retryEvery', 'openapi', 'paths', 'vary', 'writes', 'strictVary', 'passthrough', 'maxAge'], at);
 
     const mode: Mode = s.mode ?? 'auto';
     if (!['auto', 'live', 'mock'].includes(mode)) fail(`${at}.mode: expected auto, live or mock, got "${mode}"`);
     const writes: Writes = s.writes ?? 'remember';
-    if (!['remember', 'fake'].includes(writes)) fail(`${at}.writes: expected remember or fake, got "${writes}"`);
+    if (!['remember', 'fake', 'reject'].includes(writes)) fail(`${at}.writes: expected remember, fake or reject, got "${writes}"`);
     let target: URL | undefined;
     const targets = new Map<string, URL>();
     if (s.target) {
@@ -119,14 +127,29 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
       if (follows && !tlds.length) fail(`${at}.target: list the possible values of {tld} under "tlds"`);
       for (const tld of follows ? tlds : ['']) {
         const one = address.replaceAll('{tld}', tld);
-        if (!URL.canParse(one)) fail(`${at}.target: "${one}" is not a valid URL`);
+        if (!URL.canParse(one)) fail(`${at}.target: invalid URL`);
         const url = new URL(one);
         if (!/^https?:$/.test(url.protocol)) fail(`${at}.target: must be http or https`);
+        if (url.username || url.password || url.search || url.hash) fail(`${at}.target: omit credentials, query and fragment`);
         target ??= url;
         if (follows) targets.set(tld, url);
       }
     } else if (mode !== 'mock') fail(`${at}: "target" is required unless mode is mock`);
 
+    const vary = varyList(s.vary, `${at}.vary`, targets.size > 0);
+    if (s.strictVary !== undefined && typeof s.strictVary !== 'boolean') fail(`${at}.strictVary: expected true or false`);
+    if (s.strictVary && !vary.some((v) => v !== '{tld}')) fail(`${at}.strictVary: include an identity header in vary`);
+    for (const v of vary) {
+      if (v !== '{tld}' && !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(typeof v === 'string' ? v : v.header)) {
+        fail(`${at}.vary: expected a valid header name`);
+      }
+    }
+    const passthrough = strings(s.passthrough, `${at}.passthrough`).map((path) => {
+      if (!target || !path.startsWith('/') || /[?#%*\\]|\/\/|\/\.{1,2}(\/|$)/.test(path)) {
+        fail(`${at}.passthrough: use a target and literal path prefixes such as /auth`);
+      }
+      return path.replace(/\/$/, '') || '/';
+    });
     const prefix = String(s.prefix ?? `/${name}`).replace(/\/+$/, '');
     if (prefix && !prefix.startsWith('/')) fail(`${at}.prefix: must start with "/"`);
     return {
@@ -136,7 +159,8 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
       retryEveryMs: duration(s.retryEvery, `${at}.retryEvery`, 10_000),
       openapi: s.openapi === undefined ? undefined : resolve(baseDir, String(s.openapi)),
       paths: strings(s.paths, `${at}.paths`),
-      vary: varyList(s.vary, `${at}.vary`, targets.size > 0),
+      vary, passthrough, strictVary: s.strictVary === true,
+      maxAgeMs: s.maxAge === undefined ? undefined : duration(s.maxAge, `${at}.maxAge`, 0),
     };
   });
 
@@ -161,7 +185,8 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     token: raw.token,
     optionalHints: raw.optionalHints === true,
     tlds,
-    cors: strings(raw.cors, 'cors').flatMap((o) => (o.includes('{tld}') ? tlds.map((t) => o.replaceAll('{tld}', t)) : [o])),
+    allowLocalOrigins: raw.allowLocalOrigins !== false,
+    cors: cors.flatMap((o) => (o.includes('{tld}') ? tlds.map((t) => o.replaceAll('{tld}', t)) : [o])),
     redact: strings(raw.redact, 'redact'),
     maxBodyBytes: integer(raw.maxBodyBytes, 'maxBodyBytes', 10 * 1024 * 1024),
     maxRecordings: integer(raw.maxRecordings, 'maxRecordings', 5000),

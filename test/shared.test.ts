@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { parseConfig } from '../src/config.ts';
+import { purge } from '../src/purge.ts';
 import { emptyShape, mergeShapes, observe } from '../src/shape.ts';
 import { openStores } from '../src/shared.ts';
 import type { Json } from '../src/util.ts';
@@ -195,4 +196,20 @@ test('remembered updates are scrubbed before storage, replication and restart', 
     assert.equal(body.name, 'kept');
     assert.doesNotMatch(JSON.stringify(body), /private/);
   }
+});
+
+test('offline Postgres purge previews and removes only selected data', options, async () => {
+  const db = await database();
+  const config = parseConfig({ database: db.url, services: { shop: { mode: 'mock' }, other: { mode: 'mock' } } }, '/');
+  const stores = openStores(config);
+  for (const service of stores.services) {
+    service.store.learn('GET', '/items', 200, { id: 1 });
+    stores.shared!.mode(service);
+  }
+  await stores.shared!.close();
+  assert.equal((await purge(config, 'shop')).endpoint, 1);
+  assert.equal((await purge(config, 'shop', true)).endpoint, 1);
+  assert.equal((await purge(config, 'shop')).endpoint, 0);
+  assert.equal((await purge(config, 'other')).endpoint, 1);
+  assert.equal((await db.query("select * from understub_items where kind = 'mode'")).rows.length, 2);
 });

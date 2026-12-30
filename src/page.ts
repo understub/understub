@@ -56,6 +56,7 @@ const draw=d=>{
   $('auth').className=d.needsToken&&!d.canControl?'on':'';
   const active=document.activeElement?.id;
   $('services').replaceChildren(...d.services.map(s=>{
+    if(!d.canControl)return el('article',{},el('h3',{textContent:s.name}),el('span',{className:'tag '+s.serving,textContent:s.serving==='mock'?'Mocked':'Live'}));
     const facts=[s.recordings+(s.recordings===1?' recording':' recordings'),s.endpoints+(s.endpoints===1?' endpoint':' endpoints')+' learned'];
     if(s.openapiOperations)facts.push(s.openapiOperations+' from OpenAPI');
     const why=s.serving==='mock'?(s.mode==='mock'?'Mocked because it is set to Mock.':'Mocked because the service is down: '+(s.lastError||'unknown reason')+'.'):s.lastError?'Last problem: '+s.lastError+'.':'';
@@ -71,6 +72,11 @@ const draw=d=>{
     return el('article',{},info,modes)}));
   if(active)$(active)?.focus();
   if(d.database)$('stored').textContent=d.database.connected?'Shared with all instances through the database.':'The database is not answering, so this instance works from its own memory. Changes are shared once it is back.';
+  if(!d.canControl){
+    $('stored').textContent='Detailed status requires administrator access.';
+    for(const id of ['changes','outages'])$(id).replaceChildren(el('li',{textContent:'Details hidden.'}));
+    return}
+  if(!d.database)$('stored').textContent='Mode changes last until Understub restarts.';
   const none=t=>[el('li',{className:'soft',textContent:t})];
   $('changes').replaceChildren(...(d.changes.length?d.changes.map(c=>el('li',{},el('b',{textContent:c.message}),el('div',{className:'soft',textContent:c.service+' · '+c.endpoint+' · compared with '+(c.source==='spec'?'the spec':c.source)+' · last seen '+when(c.lastSeen)}))):none('None seen. Live responses match what came before.')));
   $('outages').replaceChildren(...(d.outages.length?d.outages.map(o=>{const s=d.services.find(x=>x.name===o.service);const on=!o.endedAt&&s?.serving==='mock'&&s.mode==='auto';

@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import type { Config, ServiceConfig } from './config.ts';
-import { describeRequest, isJson, parseJson, record, RECORDED_HEADERS, RECORDED_METHODS, tldFor, varyOf, type Service } from './recorder.ts';
+import { describeRequest, isJson, parseJson, passesThrough, record, RECORDED_HEADERS, RECORDED_METHODS, tldFor, varyOf, type Service } from './recorder.ts';
 import type { Scrubber } from './scrub.ts';
 import type { Endpoint, Recording } from './store.ts';
 import { isObject } from './util.ts';
@@ -13,7 +13,11 @@ type Line = { service: string } & ({ key: string; recording: Recording } | { end
 export function* exportAll(services: Service[]): Generator<string> {
   for (const s of services) {
     const service = s.config.name;
-    for (const r of s.store.recordings()) yield `${JSON.stringify({ service, ...r } satisfies Line)}\n`;
+    for (const r of s.store.recordings()) {
+      if (passesThrough(s.config, r.recording.path) || s.store.expired(r.recording)) continue;
+      yield `${JSON.stringify({ service, ...r } satisfies Line)}\n`;
+    }
+    if (s.config.strictVary || s.config.passthrough.length || s.config.maxAgeMs) continue;
     for (const endpoint of s.store.listEndpoints()) yield `${JSON.stringify({ service, endpoint } satisfies Line)}\n`;
   }
 }
@@ -42,8 +46,8 @@ export async function pull(from: string, token: string | undefined, services: Se
   for await (const text of lines) {
     const line = parseJson(text) as unknown;
     if (!isObject(line)) continue;
-    const store = services.find((s) => s.config.name === line.service)?.store;
-    if (!store) {
+    const service = services.find((s) => s.config.name === line.service);
+    if (!service) {
       skip(tally, `service "${String(line.service).slice(0, 40)}" is not in this config`);
       continue;
     }
@@ -54,6 +58,11 @@ export async function pull(from: string, token: string | undefined, services: Se
         !RECORDED_METHODS.includes(r.method) || !Number.isInteger(r.status) || r.status < 200 || r.status > 299 ||
         typeof r.path !== 'string' || !r.path.startsWith('/') || typeof r.recordedAt !== 'string' ||
         !Number.isFinite(Date.parse(r.recordedAt))) continue;
+    const { store, config } = service;
+    if (passesThrough(config, r.path) || store.expired({ recordedAt: r.recordedAt })) {
+      skip(tally, 'excluded or expired');
+      continue;
+    }
     const mine = store.find(line.key);
     if (mine && mine.recordedAt >= r.recordedAt) {
       skip(tally, 'already up to date');
@@ -67,7 +76,7 @@ export async function pull(from: string, token: string | undefined, services: Se
     if (store.save(line.key, {
       recordedAt: new Date(r.recordedAt).toISOString(), method: r.method, path, query: scrub.query(String(r.query ?? '')),
       status: r.status, headers, body,
-    })) store.learn(r.method, path, r.status, body);
+    }) && !config.strictVary) store.learn(r.method, path, r.status, body);
     tally.recordings++;
   }
   tally.endpoints = services.reduce((n, s) => n + s.store.counts.endpoints, 0) - before;
@@ -130,11 +139,20 @@ export function importHar(text: string, config: Config, services: Service[], scr
     const { config: c } = match.svc;
     // A call straight to the service tells its country by itself.
     const tld = [...c.targets].find(([, t]) => t.origin === url.origin)?.[0] ?? tldFor(c, sentHeader);
+    const vary = varyOf(c, sentHeader, tld);
+    if (vary === undefined || passesThrough(c, match.path)) {
+      skip(tally, 'excluded or missing identity');
+      continue;
+    }
     const ex = describeRequest(scrub, {
       method: request.method, path: match.path, search: url.search, body: sent,
-      type: sentHeader('content-type') ?? request.postData?.mimeType, vary: varyOf(c, sentHeader, tld),
+      type: sentHeader('content-type') ?? request.postData?.mimeType, vary,
     });
     const at = new Date(startedDateTime);
+    if (c.maxAgeMs && (Number.isNaN(at.getTime()) || match.svc.store.expired({ recordedAt: at.toISOString() }))) {
+      skip(tally, 'expired or missing capture date');
+      continue;
+    }
     if ((match.svc.store.find(ex.key)?.recordedAt ?? '') > (Number.isNaN(at.getTime()) ? '' : at.toISOString())) {
       skip(tally, 'already up to date');
       continue;

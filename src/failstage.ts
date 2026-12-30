@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { ConfigError } from './config.ts';
-import type { Outage, Service } from './recorder.ts';
+import { passesThrough, type Outage, type Service } from './recorder.ts';
 import { isObject } from './util.ts';
 
 /** Works with Failstage (https://failstage.com), which simulates outages to show what they break. */
@@ -145,8 +145,9 @@ export function findUncovered(endpoints: FailstageEndpoint[], services: Service[
       const base = bases.find((b) => full === b || full.startsWith(`${b}/`));
       return base === undefined ? [] : [{ svc, path: full.slice(base.length) || '/', length: base.length }];
     }).sort((a, b) => b.length - a.length)[0];
-    const known = match && (
-      match.svc.store.listEndpoints().some((x) => x.method === e.method && samePath(match.path, x.template)) ||
+    const known = match && !passesThrough(match.svc.config, match.path) &&
+      !(match.svc.config.writes === 'reject' && !['GET', 'HEAD'].includes(e.method)) && (
+      !match.svc.config.strictVary && match.svc.store.listEndpoints().some((x) => x.method === e.method && samePath(match.path, x.template)) ||
       match.svc.openapi?.match(e.method, match.path));
     if (known) covered++;
     else uncovered.push({ endpoint: `${e.method} ${e.origin}${e.path}`, service: match?.svc.config.name ?? null, score: e.score, pages: e.routes.map((r) => r.route) });

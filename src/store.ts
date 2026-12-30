@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path';
 import { compareToShape, optionalFields, type Difference } from './drift.ts';
 import { writeAtomic } from './journal.ts';
-import { inferTemplate, matchTemplate } from './paths.ts';
+import { inferTemplate } from './paths.ts';
 import { emptyShape, findLinks, mergeShapes, observe, toSchema, type Schema, type Shape } from './shape.ts';
 import { sha256, type Json } from './util.ts';
 
@@ -65,6 +65,7 @@ export class Store {
   private endpoints = new Map<string, Endpoint>();
   private hints: string[];
   private max: number;
+  private maxAgeMs?: number;
   private timer?: NodeJS.Timeout;
   /** Set when a database is shared with other instances. */
   onRecording?: (key: string) => void;
@@ -72,12 +73,13 @@ export class Store {
   /** What was learned here since it was last shared. */
   private deltas = new Map<string, Endpoint>();
 
-  constructor(dataDir: string, service: string, hints: string[], maxRecordings: number) {
+  constructor(dataDir: string, service: string, hints: string[], maxRecordings: number, maxAgeMs?: number) {
     this.dir = join(dataDir, service, 'recordings');
     this.shapesFile = join(dataDir, service, 'shapes.json');
     this.hints = hints;
     this.max = maxRecordings;
-    mkdirSync(this.dir, { recursive: true });
+    this.maxAgeMs = maxAgeMs;
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     readdirSync(this.dir)
       .flatMap((f) => {
         const key = /_([0-9a-f]{24})\.json$/.exec(f)?.[1];
@@ -103,7 +105,13 @@ export class Store {
   }
 
   has(key: string): boolean {
-    return this.files.has(key);
+    if (this.maxAgeMs === undefined) return this.files.has(key);
+    const rec = this.find(key);
+    return !!rec && !this.expired(rec);
+  }
+
+  expired(rec: Pick<Recording, 'recordedAt'>): boolean {
+    return this.maxAgeMs !== undefined && !(Date.now() - Date.parse(rec.recordedAt) < this.maxAgeMs);
   }
 
   find(key: string): Recording | undefined {
@@ -121,7 +129,7 @@ export class Store {
   /** Returns false if this is what was already stored. */
   save(key: string, rec: Recording): boolean {
     const content = sha256(JSON.stringify([rec.status, rec.headers, rec.body ?? null]));
-    if (this.files.has(key) && this.lastContent.get(key) === content) return false;
+    if (this.lastContent.get(key) === content && this.has(key)) return false;
     this.keep(key, rec, content);
     this.onRecording?.(key);
     return true;
@@ -218,11 +226,9 @@ export class Store {
   }
 
   learned(method: string, path: string): LearnedMatch | undefined {
-    const templates = [...this.endpoints.values()].filter((e) => e.method === method).map((e) => e.template);
-    // Infer first: /orders/export must not be answered with the shape of /orders/{orderId}.
-    const m = matchTemplate(path, templates.filter((t) => t === inferTemplate(path, this.hints).template));
-    if (!m) return undefined;
-    const e = this.endpoints.get(`${method} ${m.template}`)!;
+    const m = inferTemplate(path, this.hints);
+    const e = this.endpoints.get(`${method} ${m.template}`);
+    if (!e) return undefined;
     const status = Number(Object.entries(e.statuses).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 200);
     const links: Record<string, string> = {};
     for (const [name, value] of Object.entries(m.params)) {
