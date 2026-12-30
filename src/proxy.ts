@@ -1,17 +1,17 @@
 import http, { type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { createAdmin, hostName, isLocalOrigin } from './admin.ts';
+import { createAdmin, isLocalOrigin } from './admin.ts';
 import type { Config, Mode } from './config.ts';
 import { optionalInSchema } from './drift.ts';
 import { echo, generate } from './generate.ts';
 import {
-  describeRequest, isJson, parseJson, rebase, record,
+  describeRequest, isJson, parseJson, rebase, record, tldFor, varyOf,
   RECORDED_HEADERS, RECORDED_METHODS, type Exchange, type Outage, type Service,
 } from './recorder.ts';
 import { openStores } from './shared.ts';
 import { createScrubber, type Scrubber } from './scrub.ts';
-import { seedOf, type Json } from './util.ts';
+import { hostName, seedOf, type Json } from './util.ts';
 
 const HOP_BY_HOP = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
@@ -222,23 +222,8 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     };
   }
 
-  /** The service on the domain that the page is on. Only listed endings count, so a request cannot pick any other address. */
-  const targetFor = (svc: Service, req: IncomingMessage): URL => {
-    const { targets, target } = svc.config;
-    if (!targets.size) return target!;
-    const nameOf = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).hostname : '');
-    const { origin, referer, host, 'x-forwarded-host': forwarded } = req.headers;
-    for (const name of [nameOf(origin), hostName(String(forwarded ?? '').split(',')[0]), hostName(host), nameOf(referer)]) {
-      // The longest one first, so that co.uk wins over uk.
-      const tld = [...targets.keys()].sort((a, b) => b.length - a.length).find((t) => name.endsWith(`.${t}`));
-      if (tld) return targets.get(tld)!;
-    }
-    return target!;
-  };
-
-  const forward = (svc: Service, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
+  const forward = (svc: Service, target: URL, ex: Exchange, req: IncomingMessage, res: ServerResponse) =>
     new Promise<Outcome>((resolve) => {
-      const target = targetFor(svc, req);
       const secure = target.protocol === 'https:';
       const safe = ex.method === 'GET' || ex.method === 'HEAD';
       const headers = withoutHopByHop(req.headers);
@@ -413,7 +398,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         }
       } else if (answer) {
         const item = () => {
-          const get = describeRequest(svc, scrub, { method: 'GET', path: ex.path, search: '', body: Buffer.alloc(0), header: () => undefined });
+          const get = describeRequest(scrub, { method: 'GET', path: ex.path, search: '', body: Buffer.alloc(0), type: undefined, vary: ex.vary });
           return invent(svc, get)?.body;
         };
         answer = { ...answer, body: memory.write(ex.scope, ex.method, ex.path, ex.json, answer.body, item) };
@@ -480,10 +465,9 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
 
     const method = req.method ?? 'GET';
     const path = fullPath.slice(svc.config.prefix.length) || '/';
-    const ex = describeRequest(svc, scrub, {
-      method, path, search, body,
-      header: (h) => (req.headers[h] === undefined ? undefined : String(req.headers[h])),
-    });
+    const header = (h: string) => (req.headers[h] === undefined ? undefined : String(req.headers[h]));
+    const tld = tldFor(svc.config, header);
+    const ex = describeRequest(scrub, { method, path, search, body, type: header('content-type'), vary: varyOf(svc.config, header, tld) });
     const { name } = svc.config;
     const { mode } = svc;
     const line = `${method} ${svc.config.prefix}${scrub.text(path)}`;
@@ -492,7 +476,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       reason: mode === 'mock' ? 'mock mode' : `service down (${svc.breaker.lastError})`,
     };
     if (mode === 'live' || (mode === 'auto' && svc.breaker.allow())) {
-      const outcome = await forward(svc, ex, req, res);
+      const outcome = await forward(svc, svc.config.targets.get(tld ?? '') ?? svc.config.target!, ex, req, res);
       if (outcome.kind === 'aborted') return svc.breaker.release();
       if (outcome.kind === 'sent') {
         if (svc.breaker.success()) {

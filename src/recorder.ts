@@ -7,7 +7,7 @@ import { Memory } from './memory.ts';
 import { OpenApi } from './openapi.ts';
 import type { Scrubber } from './scrub.ts';
 import { Store } from './store.ts';
-import { canonical, sha256, type Json } from './util.ts';
+import { canonical, hostName, isObject, sha256, type Json } from './util.ts';
 
 export const RECORDED_HEADERS = /^(content-type|content-language|link|location|x-(total|page|per-page|pagination).*)$/;
 export const RECORDED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -50,6 +50,8 @@ export interface Exchange {
   body: Buffer;
   json?: Json;
   key: string;
+  /** The values that `vary` asks for. Holds secrets, so only hashes of it may be stored. */
+  vary: string;
   /** Separates tenants or users, as set by `vary`. */
   scope: string;
 }
@@ -79,18 +81,50 @@ export const parseJson = (b: Buffer | string): Json | undefined => {
 
 export const isJson = (type: string | undefined) => /[/+]json\b/i.test(type ?? '');
 
+type Header = (name: string) => string | undefined;
+
+/** The domain ending of the page. Only listed endings count, so a request cannot pick any other address. */
+export function tldFor(c: ServiceConfig, header: Header): string | undefined {
+  const nameOf = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).hostname : '');
+  // The longest one first, so that co.uk wins over uk.
+  const tlds = [...c.targets.keys()].sort((a, b) => b.length - a.length);
+  for (const name of [nameOf(header('origin')), hostName(header('x-forwarded-host')?.split(',')[0]), hostName(header('host')), nameOf(header('referer'))]) {
+    const tld = tlds.find((t) => name.endsWith(`.${t}`));
+    if (tld) return tld;
+  }
+  return c.targets.keys().next().value;
+}
+
+/** Claims of a JWT, by dotted path. The signature is not checked: this only picks a recording. */
+function claimsOf(token: string, paths: string[]): string | undefined {
+  const payload = parseJson(Buffer.from(token.split(' ').at(-1)!.split('.')[1] ?? '', 'base64url'));
+  const values = paths.map((p) => {
+    const v = p.split('.').reduce<unknown>((o, k) => (isObject(o) && Object.hasOwn(o, k) ? o[k] : undefined), payload);
+    return typeof v === 'string' || typeof v === 'number' ? v : null;
+  });
+  return values.some((v) => v !== null) ? JSON.stringify(values) : undefined;
+}
+
+export const varyOf = (c: ServiceConfig, header: Header, tld: string | undefined): string =>
+  c.vary.map((v) => {
+    if (v === '{tld}') return `${v}=${tld}`;
+    if (typeof v === 'string') return `${v}=${header(v) ?? ''}`;
+    const sent = header(v.header) ?? '';
+    const claims = claimsOf(sent, v.claims);
+    // Without any of the claims the whole header counts, so that users are never mixed up.
+    return claims === undefined ? `${v.header}=${sent}` : `${v.header} ${JSON.stringify(v.claims)}=${claims}`;
+  }).join('\n');
+
 export function describeRequest(
-  svc: Service,
   scrub: Scrubber,
-  r: { method: string; path: string; search: string; body: Buffer; header: (name: string) => string | undefined },
+  r: { method: string; path: string; search: string; body: Buffer; type: string | undefined; vary: string },
 ): Exchange {
   const query = scrub.query(r.search);
-  const json = r.body.length && isJson(r.header('content-type')) ? parseJson(r.body) : undefined;
+  const json = r.body.length && isJson(r.type) ? parseJson(r.body) : undefined;
   // Secrets are removed before hashing, so rotating tokens still match a recording.
   const bodyKey = json === undefined ? r.body : canonical(scrub.json(json));
-  const vary = svc.config.vary.map((h) => `${h}=${r.header(h) ?? ''}`).join('\n');
-  const key = sha256(r.method === 'HEAD' ? 'GET' : r.method, r.path, query, bodyKey, vary).slice(0, 24);
-  return { method: r.method, path: r.path, search: r.search, query, body: r.body, json, key, scope: sha256(vary).slice(0, 12) };
+  const key = sha256(r.method === 'HEAD' ? 'GET' : r.method, r.path, query, bodyKey, r.vary).slice(0, 24);
+  return { method: r.method, path: r.path, search: r.search, query, body: r.body, json, key, vary: r.vary, scope: sha256(r.vary).slice(0, 12) };
 }
 
 /** Store a successful response and learn from it. Returns how it differs from the spec or from earlier ones. */

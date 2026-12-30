@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import type { Config, ServiceConfig } from './config.ts';
-import { describeRequest, isJson, parseJson, record, RECORDED_METHODS, type Service } from './recorder.ts';
+import { describeRequest, isJson, parseJson, record, RECORDED_METHODS, tldFor, varyOf, type Service } from './recorder.ts';
 import type { Scrubber } from './scrub.ts';
 import type { Endpoint, Recording } from './store.ts';
 import { isObject } from './util.ts';
@@ -117,9 +117,13 @@ export function importHar(text: string, config: Config, services: Service[], scr
       continue;
     }
     const sent = Buffer.from(typeof request.postData?.text === 'string' ? request.postData.text : '');
-    const ex = describeRequest(match.svc, scrub, {
+    const sentHeader = (n: string) => header(request.headers, n);
+    const { config: c } = match.svc;
+    // A call straight to the service tells its country by itself.
+    const tld = [...c.targets].find(([, t]) => t.origin === url.origin)?.[0] ?? tldFor(c, sentHeader);
+    const ex = describeRequest(scrub, {
       method: request.method, path: match.path, search: url.search, body: sent,
-      header: (n) => header(request.headers, n) ?? (n === 'content-type' ? request.postData?.mimeType : undefined),
+      type: sentHeader('content-type') ?? request.postData?.mimeType, vary: varyOf(c, sentHeader, tld),
     });
     const at = new Date(startedDateTime);
     if ((match.svc.store.find(ex.key)?.recordedAt ?? '') > (Number.isNaN(at.getTime()) ? '' : at.toISOString())) {
