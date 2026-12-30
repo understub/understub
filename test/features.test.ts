@@ -357,3 +357,37 @@ test('explains mistakes in vary', () => {
   assert.throws(vary([{ header: 'authorization' }]), /at least one claim/);
   assert.throws(vary([{ header: 'authorization', claim: 'sub' }]), /unknown setting "claim"/);
 });
+
+test('pull rebuilds learned examples with the local redaction rules', async () => {
+  const from = await setup({}, { token: 'a-long-enough-token' });
+  from.state.order = { memo: 'private sample' };
+  await from.call('/shop/orders/1?memo=private');
+  const services = createServices(parseConfig({ services: { shop: { mode: 'mock' } } }, tempDir()));
+  await pull(from.base, 'a-long-enough-token', services, createScrubber(['memo']));
+  const store = services[0]!.store;
+  store.flush();
+  assert.doesNotMatch(JSON.stringify([...store.recordings(), ...store.listEndpoints()]), /private/);
+  assert.deepEqual(store.learned('GET', '/orders/2')?.schema?.properties.memo.examples, ['[redacted]']);
+});
+
+test('mocked writes respect redaction and nested response fields, including empty updates', async () => {
+  const file = join(tempDir(), 'spec.json');
+  const schema = { type: 'object', properties: {
+    id: { type: 'integer' }, name: { type: 'string' }, pin: { type: 'string', writeOnly: true },
+    details: { type: 'array', items: { type: 'object', properties: { note: { type: 'string' } } } },
+  } };
+  const ok = { responses: { 200: { content: { 'application/json': { schema } } } } };
+  writeFileSync(file, JSON.stringify({ paths: { '/items': { post: ok }, '/items/{id}': {
+    get: ok, patch: ok, put: { responses: { 204: {} } },
+  } } }));
+  const { call } = await setup({ mode: 'mock', openapi: file }, { redact: ['note'] });
+  const input = { name: 'kept', password: 'private', pin: 'private', details: [{ note: 'private', other: 'private' }] };
+  for (const method of ['POST', 'PATCH', 'PUT']) {
+    const result = await call('/shop/items' + (method === 'POST' ? '' : '/1'), send(method, input));
+    assert.doesNotMatch(JSON.stringify(result.body), /private/);
+    const { body } = await call('/shop/items/' + (method === 'POST' ? result.body.id : 1));
+    assert.equal(body.name, 'kept');
+    assert.deepEqual(body.details, [{ note: '[redacted]' }]);
+    assert.doesNotMatch(JSON.stringify(body), /private/);
+  }
+});

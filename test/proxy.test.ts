@@ -210,3 +210,27 @@ test('mocks an unfinished backend from OpenAPI', async () => {
   assert.equal((await call('/shop/nope')).status, 502);
   assert.equal(state.hits, 0);
 });
+
+test('write preconditions survive cold recording caches', async () => {
+  const { call, state } = await setup();
+  for (const method of ['PUT', 'PATCH', 'DELETE']) {
+    await call('/shop/orders/1', { method, headers: { 'if-none-match': '*' } });
+    assert.equal(state.last?.headers['if-none-match'], '*');
+  }
+});
+
+test('oversized gateway errors still trigger fallback and preserve live passthrough', async () => {
+  for (const code of [502, 503, 504]) {
+    const { call, state, app, start } = await setup({ failures: 1 }, { maxBodyBytes: 128 });
+    await call('/shop/orders/1');
+    state.errorBody.error = 'x'.repeat(1024);
+    state.failure = code;
+    assert.equal((await call('/shop/orders/1')).source, 'recording');
+    assert.equal((app.status() as any).services[0].serving, 'mock');
+    await app.close();
+    const live = await start({ mode: 'live' });
+    const error = await live.call('/shop/orders/1');
+    assert.equal(error.status, code);
+    assert.deepEqual(error.body, state.errorBody);
+  }
+});

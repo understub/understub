@@ -335,11 +335,17 @@ export function echo(schema: Schema, response: Json, sent: Json, doc?: unknown):
   let matched = false;
   for (const [k, v] of Object.entries(sent)) {
     if (!Object.hasOwn(props, k) || props[k]?.writeOnly || v === undefined) continue;
-    const t = typeOf(resolveSchema(props[k]!, doc)?.schema ?? {});
+    const field = resolveSchema(props[k]!, doc)?.schema;
+    if (!field || field.writeOnly) continue;
+    const t = typeOf(field);
     const actual = v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
     if (t && actual !== (t === 'integer' ? 'number' : t) && v !== null) continue;
     matched = true;
     // Merge objects so server-side fields the client did not send are kept.
+    if (Array.isArray(v)) {
+      out[k] = echoArray(field, v, doc);
+      continue;
+    }
     out[k] = isObject(v) ? echo(props[k]!, isObject(out[k]) ? out[k]! : {}, v as Json, doc) : (v as Json);
   }
   if (!matched) {
@@ -348,4 +354,10 @@ export function echo(schema: Schema, response: Json, sent: Json, doc?: unknown):
     }
   }
   return out;
+}
+
+function echoArray(schema: Schema, values: Json[], doc: unknown): Json[] {
+  const item = schema.items && resolveSchema(schema.items, doc)?.schema;
+  if (!item || item.writeOnly) return [];
+  return values.map((v) => Array.isArray(v) ? echoArray(item, v, doc) : isObject(v) ? echo(item, {}, v, doc) : v);
 }

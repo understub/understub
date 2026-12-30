@@ -178,3 +178,21 @@ test('an outage that all instances notice at once is one outage', options, async
   await sleep(1500);
   await until('all agree', () => all.every((x) => statusOf(x).outages.length === 1 && statusOf(x).outages[0].endpoints.length === 3));
 });
+
+test('remembered updates are scrubbed before storage, replication and restart', options, async () => {
+  const db = await database();
+  const a = await setup({}, { database: db.url, redact: ['memo'] });
+  const patch = (body: object) => a.call('/shop/orders/7', { ...post(body), method: 'PATCH' });
+  await patch({ name: 'first' });
+  await a.call('/__understub/mode', post({ service: 'shop', mode: 'mock' }));
+  const b = await a.start();
+  await patch({ name: 'kept', password: 'private', info: { memo: 'private' } });
+  const { rows } = await db.query("select data from understub_items where kind = 'memory'");
+  assert.equal(rows.length, 1);
+  assert.doesNotMatch(rows[0].data, /private/);
+  for (const instance of [a, b, await a.start()]) {
+    const { body } = await instance.call('/shop/orders/7');
+    assert.equal(body.name, 'kept');
+    assert.doesNotMatch(JSON.stringify(body), /private/);
+  }
+});

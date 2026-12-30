@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import type { Config, Mode } from './config.ts';
 import type { Journal } from './journal.ts';
+import { createScrubber, type Scrubber } from './scrub.ts';
 import type { Entry } from './memory.ts';
 import { changeJournal, createServices, outageJournal, type Change, type Outage, type Service } from './recorder.ts';
 import type { Endpoint, Recording } from './store.ts';
@@ -92,6 +93,7 @@ export class Shared {
   private pool?: Pool;
   private url: string;
   private max: number;
+  private scrub: Scrubber;
   private stores: Omit<Stores, 'shared'>;
   private dir: string;
   private log: (line: string) => void;
@@ -108,6 +110,7 @@ export class Shared {
 
   constructor(config: Config, stores: Omit<Stores, 'shared'>, dir: string, log: (line: string) => void) {
     this.url = config.database!;
+    this.scrub = createScrubber(config.redact);
     this.max = config.maxRecordings;
     this.stores = stores;
     this.dir = dir;
@@ -266,7 +269,11 @@ export class Shared {
         return svc.store.receiveEndpoint(data as Endpoint);
       case 'memory': {
         const { key, entry } = data as { key: string; entry: Entry };
-        if (!pending(key)) svc.memory.receive(key, entry);
+        if (!pending(key)) {
+          // Older releases may have stored unsanitized updates.
+          entry.value = this.scrub.json(entry.value) as Entry['value'];
+          svc.memory.receive(key, entry);
+        }
         return;
       }
       case 'forget':

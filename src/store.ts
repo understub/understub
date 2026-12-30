@@ -217,21 +217,6 @@ export class Store {
     }
   }
 
-  /** Take over what another Understub learned, if it has seen more. */
-  adopt(e: Endpoint): boolean {
-    const id = `${e.method} ${e.template}`;
-    if ((this.endpoints.get(id)?.shape.n ?? -1) >= e.shape.n || this.endpoints.size >= MAX_ENDPOINTS) return false;
-    const known = this.endpoints.get(id);
-    if (this.onEndpoint) {
-      // Others may be adding to the same endpoint, so this has to be something that can be added too.
-      this.endpoints.set(id, known ? mergeEndpoints(known, e) : structuredClone(e));
-      this.restoreDelta(id, structuredClone(e));
-      this.onEndpoint(id);
-    } else this.endpoints.set(id, e);
-    this.changed();
-    return true;
-  }
-
   learned(method: string, path: string): LearnedMatch | undefined {
     const templates = [...this.endpoints.values()].filter((e) => e.method === method).map((e) => e.template);
     // Infer first: /orders/export must not be answered with the shape of /orders/{orderId}.

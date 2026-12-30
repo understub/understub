@@ -35,7 +35,7 @@ interface Reply {
 type Outcome =
   | { kind: 'sent'; status: number }
   | { kind: 'aborted' }
-  | { kind: 'failed'; reason: string; reply?: Reply };
+  | { kind: 'failed'; reason: string; reply?: Reply; oversized?: { stream(): void; discard(): void } };
 
 export interface Understub {
   server: http.Server;
@@ -232,7 +232,7 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
       delete headers.expect;
       delete headers['content-length'];
       if (ex.body.length || !safe) headers['content-length'] = ex.body.length;
-      if (!svc.store.has(ex.key)) {
+      if (safe && !svc.store.has(ex.key)) {
         // Ask for the full response once, since a 304 would leave nothing to replay.
         delete headers['if-none-match'];
         delete headers['if-modified-since'];
@@ -304,9 +304,18 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
         if (ex.method !== 'HEAD' && !empty && !GATEWAY_ERRORS.has(status) && !isJson(r.headers['content-type'])) return stream();
 
         r.on('data', (c: Buffer) => {
-          if (streaming) return;
+          if (streaming || done) return;
           chunks.push(c);
-          if ((size += c.length) > config.maxBodyBytes) stream();
+          if ((size += c.length) <= config.maxBodyBytes) return;
+          if (!GATEWAY_ERRORS.has(status)) return stream();
+          // Decide whether to replay before committing the error response to the client.
+          r.pause();
+          const discard = () => r.destroy();
+          res.once('close', discard);
+          finish({ kind: 'failed', reason: `HTTP ${status}`, oversized: {
+            discard,
+            stream: () => { res.off('close', discard); stream(); r.resume(); },
+          } });
         });
         r.on('error', (e: NodeJS.ErrnoException) => streaming || done || fail(e.code ?? e.message));
         r.on('end', () => {
@@ -383,6 +392,8 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
   /** What to answer while the service is down, including changes made since. */
   const mock = (svc: Service, ex: Exchange): (Reply & { source: string }) | undefined => {
     const reads = ex.method === 'GET' || ex.method === 'HEAD';
+    // Only sanitized input may reach echo or the shared remembered-write store.
+    if (!reads && ex.json !== undefined) ex = { ...ex, json: scrub.json(ex.json) };
     let answer = invent(svc, ex);
     const extra: OutgoingHttpHeaders = {};
     if (svc.config.writes === 'remember') {
@@ -401,7 +412,13 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
           const get = describeRequest(scrub, { method: 'GET', path: ex.path, search: '', body: Buffer.alloc(0), type: undefined, vary: ex.vary });
           return invent(svc, get)?.body;
         };
-        answer = { ...answer, body: memory.write(ex.scope, ex.method, ex.path, ex.json, answer.body, item) };
+        const op = svc.openapi?.match(ex.method, ex.path);
+        const schema = op && (op.schema ?? svc.openapi?.match('GET', ex.path)?.schema);
+        const sent = op && ex.json !== undefined
+          ? (schema ? echo(schema, {}, ex.json, op.doc) : undefined)
+          : ex.json;
+        const body = answer.body === undefined ? undefined : scrub.json(answer.body);
+        answer = { ...answer, body: memory.write(ex.scope, ex.method, ex.path, sent, body, item) };
       }
     }
     return answer && {
@@ -498,6 +515,10 @@ export function createUnderstub(config: Config, log: (line: string) => void = co
     const m = mode === 'live' ? undefined : mock(svc, ex);
     // Other instances must know about a mocked write before the client can ask one of them for it.
     if (m && method !== 'GET' && method !== 'HEAD' && svc.config.writes === 'remember') await shared?.catchUp();
+    if (failed.oversized) {
+      if (!m) return failed.oversized.stream();
+      failed.oversized.discard();
+    }
     if (m) {
       log(`${line} -> ${m.status} ${m.source} (${failed.reason})`);
       const headers = { 'cache-control': 'no-store', ...m.headers, 'x-understub-source': m.source, 'x-understub-reason': failed.reason };

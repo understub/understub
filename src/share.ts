@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import type { Config, ServiceConfig } from './config.ts';
-import { describeRequest, isJson, parseJson, record, RECORDED_METHODS, tldFor, varyOf, type Service } from './recorder.ts';
+import { describeRequest, isJson, parseJson, record, RECORDED_HEADERS, RECORDED_METHODS, tldFor, varyOf, type Service } from './recorder.ts';
 import type { Scrubber } from './scrub.ts';
 import type { Endpoint, Recording } from './store.ts';
 import { isObject } from './util.ts';
@@ -37,6 +37,7 @@ export async function pull(from: string, token: string | undefined, services: Se
     throw new Error(error ?? `${url} answered with HTTP ${res.status}`);
   }
   const tally: Tally = { recordings: 0, endpoints: 0, skipped: {} };
+  const before = services.reduce((n, s) => n + s.store.counts.endpoints, 0);
   const lines = createInterface({ input: Readable.fromWeb(res.body as ReadableStream), crlfDelay: Infinity });
   for await (const text of lines) {
     const line = parseJson(text) as unknown;
@@ -46,22 +47,30 @@ export async function pull(from: string, token: string | undefined, services: Se
       skip(tally, `service "${String(line.service).slice(0, 40)}" is not in this config`);
       continue;
     }
+    // Remote shapes contain examples collected under a different redaction policy.
+    // Always learn locally from the recordings we actually accept.
     const r = line.recording;
-    if (isObject(r) && /^[0-9a-f]{24}$/.test(line.key) && RECORDED_METHODS.includes(r.method) && Number.isInteger(r.status)) {
-      const mine = store.find(line.key);
-      if (mine && mine.recordedAt >= String(r.recordedAt)) skip(tally, 'already up to date');
-      else {
-        const headers = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k, scrub.text(String(v))]));
-        store.save(line.key, {
-          recordedAt: String(r.recordedAt), method: r.method, path: String(r.path), query: String(r.query ?? ''), status: r.status, headers,
-          ...(r.body !== undefined && { body: scrub.json(r.body) }),
-        });
-        tally.recordings++;
-      }
-    } else if (isObject(line.endpoint) && isObject(line.endpoint.shape) && typeof line.endpoint.template === 'string') {
-      if (store.adopt(line.endpoint as Endpoint)) tally.endpoints++;
+    if (!isObject(r) || typeof line.key !== 'string' || !/^[0-9a-f]{24}$/.test(line.key) ||
+        !RECORDED_METHODS.includes(r.method) || !Number.isInteger(r.status) || r.status < 200 || r.status > 299 ||
+        typeof r.path !== 'string' || !r.path.startsWith('/') || typeof r.recordedAt !== 'string' ||
+        !Number.isFinite(Date.parse(r.recordedAt))) continue;
+    const mine = store.find(line.key);
+    if (mine && mine.recordedAt >= r.recordedAt) {
+      skip(tally, 'already up to date');
+      continue;
     }
+    const headers = Object.fromEntries(Object.entries(r.headers ?? {})
+      .filter(([k, v]) => RECORDED_HEADERS.test(k) && typeof v === 'string' && !/[\r\n]/.test(v))
+      .map(([k, v]) => [k, scrub.text(String(v))]));
+    const path = scrub.text(r.path);
+    const body = r.body === undefined ? undefined : scrub.json(r.body);
+    if (store.save(line.key, {
+      recordedAt: new Date(r.recordedAt).toISOString(), method: r.method, path, query: scrub.query(String(r.query ?? '')),
+      status: r.status, headers, body,
+    })) store.learn(r.method, path, r.status, body);
+    tally.recordings++;
   }
+  tally.endpoints = services.reduce((n, s) => n + s.store.counts.endpoints, 0) - before;
   return tally;
 }
 

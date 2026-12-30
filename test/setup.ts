@@ -19,7 +19,7 @@ const listen = (s: http.Server) =>
   new Promise<string>((ok) => s.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
 
 export async function setup(service: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
-  const state = { failure: 'none' as Failure, delay: 0, hits: 0, last: undefined as http.IncomingMessage | undefined, order: {} as Record<string, unknown> };
+  const state = { failure: 'none' as Failure, errorBody: { error: 'upstream' }, delay: 0, hits: 0, last: undefined as http.IncomingMessage | undefined, order: {} as Record<string, unknown> };
   const upstream = http.createServer(async (req, res) => {
     state.hits++;
     state.last = req;
@@ -35,7 +35,7 @@ export async function setup(service: Record<string, unknown> = {}, extra: Record
       res.write('{"id":');
       return void setTimeout(() => req.socket.destroy(), 20);
     }
-    if (typeof state.failure === 'number') return void json(state.failure, { error: 'upstream' });
+    if (typeof state.failure === 'number') return void json(state.failure, state.errorBody);
 
     const url = new URL(req.url!, 'http://x');
     const order = /^\/api\/orders\/(\d+)$/.exec(url.pathname)?.[1];

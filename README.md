@@ -107,7 +107,7 @@ Leave it out of production builds. If your app runs anywhere but localhost, list
 Understub can only stand in for what it has seen, or what a spec describes. Besides normal use, there are two quick ways to teach it. Stop a running Understub that uses the same folder first.
 
 - **From a browser:** use your app, save the network tab as a HAR file, then run `npx understub import session.har`. Choose the option that includes sensitive data only if you need it; Understub redacts what it recognises, but the HAR file itself keeps everything.
-- **From a colleague or staging:** `npx understub pull https://understub.staging.example.com` copies its recordings. The other side needs a `token` in its config; pass it as `UNDERSTUB_TOKEN`.
+- **From a colleague or staging:** `npx understub pull https://understub.staging.example.com` copies its recordings and rebuilds learned shapes locally using your redaction settings. Examples from evicted recordings are not transferred. The other side needs a `token` in its config; pass it as `UNDERSTUB_TOKEN`.
 
 ## When an API changes
 
@@ -158,11 +158,15 @@ Set `database` in the config, or `UNDERSTUB_DATABASE_URL`, to `postgres://user:p
 
 `understub init` writes a commented config covering the per-service settings. Global settings: `host`, `port`, `dataDir` (or `UNDERSTUB_DATA_DIR`), `database` (or `UNDERSTUB_DATABASE_URL`), `token`, `tlds`, `cors`, `redact`, `optionalHints`, `maxBodyBytes`, `maxRecordings`.
 
+### Upgrading from 0.3.0
+
+Version 0.3.1 redacts mocked updates before remembering them and applies local redaction when learning from pulled recordings. It also preserves write preconditions and handles large gateway errors as outages. Upgrade all replicas together. Existing data and backups are not rewritten. If sensitive data was used, forget remembered changes on the status page, review database rows and backups, and rebuild affected recordings and shapes from trusted data. Rotate any credentials that were exposed.
+
 ## Good to know
 
 - **Mocked writes are never sent to the service.** Later reads show them while it is mocked, and they are forgotten once live data is back or, without a database, Understub restarts. Set `writes: fake` to turn that off. A write that timed out may still have reached the real service.
 - **Recordings are shared between users** of one Understub. If responses differ by tenant, user, country or language, [list what decides it](#if-responses-differ-by-user-country-or-language) under `vary`.
-- **Secrets:** request headers and bodies, and `set-cookie`, are never stored. Token-like fields are redacted by name and format. That is a best effort, so add your own under `redact`. Other response data is stored as is; do not point this at production.
+- **Secrets:** recordings omit request headers, request bodies and `set-cookie`. Remembered writes can retain individual request fields in memory and Postgres after redaction. Token-like fields are redacted by name and format. That is a best effort, so add your own under `redact`. Other response data is stored as is; do not point this at production.
 - **The proxy has no login.** The token protects switching and sharing, not the responses themselves. It listens on localhost by default; keep a shared one on an internal network.
 - Only JSON (and empty) responses are recorded. Integers above 2^53 lose precision when replayed.
 - OpenAPI `$ref`s to other files are not supported; bundle the spec first.
