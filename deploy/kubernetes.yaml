@@ -45,7 +45,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: understub
-          image: ghcr.io/understub/understub:0.2.0
+          image: ghcr.io/understub/understub:0.3.0
           ports:
             - { name: http, containerPort: 4010 }
           env:
