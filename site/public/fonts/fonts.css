@@ -1,0 +1,4 @@
+/* Latin subsets, licensed under OFL.txt. Figtree and JetBrains Mono are variable. */
+@font-face{font-family:"Alfa Slab One";font-weight:400;font-display:swap;src:url(/fonts/alfa-slab-one.woff2) format("woff2")}
+@font-face{font-family:Figtree;font-weight:400 700;font-display:swap;src:url(/fonts/figtree.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:400 600;font-display:swap;src:url(/fonts/jetbrains-mono.woff2) format("woff2")}
