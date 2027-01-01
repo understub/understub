@@ -13,6 +13,10 @@
 
   function send(event, label) {
     const query = new URLSearchParams({ event, label });
+    if (event === "view") {
+      const pages = ["/"];
+      query.set("page", pages.includes(location.pathname) ? location.pathname : "Other");
+    }
     fetch("https://collect.analytics.tools.scalable.dk/event?" + query, {
       method: "POST",
       credentials: "omit",
