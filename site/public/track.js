@@ -13,7 +13,7 @@
 
   function send(event, label) {
     const query = new URLSearchParams({ event, label });
-    fetch("https://collect.scalable.dk/event?" + query, {
+    fetch("https://collect.analytics.tools.scalable.dk/event?" + query, {
       method: "POST",
       credentials: "omit",
       referrerPolicy: "no-referrer",
